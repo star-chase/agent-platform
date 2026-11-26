@@ -69,6 +69,12 @@ class Settings(BaseSettings):
     # 空 = 不注册任何外部工具，默认行为完全不变。
     mcp_servers: str | None = None
 
+    # ---- 上下文压缩与工具输出截断 ----
+    # 工具输出超过上限则截断并附带回读指针；接近上下文窗口时按原子组边界摘要早期历史。
+    max_tool_output_chars: int = 4000
+    context_char_budget: int = 24000
+    compaction_trigger_ratio: float = 0.8
+
     # ---- 日志 ----
     # 留空 = 只写 stdout（容器里的标准做法）。本地设成 agent.log 方便 grep。
     log_path: str | None = None

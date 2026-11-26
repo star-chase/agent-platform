@@ -4,8 +4,16 @@ import logging
 import sqlite3
 import uuid
 from datetime import datetime
-from app.db import connect as connect_db, utc_now_ms
+from app.config import get_settings
+from app.context_compaction import (
+    COMPACTION_SYSTEM_PROMPT,
+    READ_TOOL_OUTPUT_TOOL,
+    compact_messages,
+    read_persisted_tool_output,
+    truncate_tool_output,
+)
 from app.cost import task_budget_status
+from app.db import connect as connect_db, utc_now_ms
 from app.progress_guard import NO_PROGRESS_HINT, NoProgressDetector
 from app.tools import REQUEST_APPROVAL_TOOL, TOOLS, tools as TOOL_SCHEMAS
 
@@ -27,6 +35,10 @@ class AgentFCPersistentExecutor:
         system_prompt: str | None = None,
         tool_names: tuple[str, ...] | None = None,
         request_approval: Callable[[str, str], str] | None = None,
+        max_tool_output_chars: int | None = None,
+        context_char_budget: int | None = None,
+        compaction_trigger_ratio: float | None = None,
+        compaction_summarizer: Callable[[str], str] | None = None,
     ):
         self.llm_client = llm_client
         self.model = model
@@ -46,6 +58,22 @@ class AgentFCPersistentExecutor:
         self.request_approval = request_approval
         # 无进展检测：连续多轮拿不到新信息就强制收尾（阶段 1 任务 1-F 的落地）
         self.progress_detector = NoProgressDetector()
+        # 上下文工程：大工具输出截断 + 接近窗口时按工具配对安全边界压缩早期历史
+        cfg = get_settings()
+        self.max_tool_output_chars = (
+            cfg.max_tool_output_chars if max_tool_output_chars is None else max_tool_output_chars
+        )
+        self.context_char_budget = (
+            cfg.context_char_budget if context_char_budget is None else context_char_budget
+        )
+        self.compaction_trigger_ratio = (
+            cfg.compaction_trigger_ratio if compaction_trigger_ratio is None else compaction_trigger_ratio
+        )
+        self.compaction_summarizer = compaction_summarizer
+        self._has_truncated_output = False
+        self.truncation_count = 0
+        self.compaction_count = 0
+        self._last_compacted_msg_count = -1
 
     def _get_connection(self):
         """获取数据库连接（统一走 app.db，带 busy_timeout + WAL，避免并发写锁冲突）"""
@@ -97,10 +125,27 @@ class AgentFCPersistentExecutor:
                 schema for schema in TOOL_SCHEMAS
                 if schema["function"]["name"] in self.tool_names
             ]
-        return {"tools": selected + [REQUEST_APPROVAL_TOOL]}
+        control_tools = [REQUEST_APPROVAL_TOOL]
+        if self._has_truncated_output:
+            control_tools.append(READ_TOOL_OUTPUT_TOOL)
+        return {"tools": selected + control_tools}
 
     def _call_tool(self, tool_name: str, tool_args: dict) -> str:
         """执行工具调用"""
+        if tool_name == "read_tool_output":
+            try:
+                return read_persisted_tool_output(
+                    self.db_path,
+                    self.task_id,
+                    step=tool_args.get("step"),
+                    tool_index=tool_args.get("tool_index", 0),
+                    offset=tool_args.get("offset", 0),
+                    limit=tool_args.get("limit", 2000),
+                    max_limit=max(2000, self.max_tool_output_chars),
+                )
+            except Exception as e:
+                return f"工具执行出错: {str(e)}"
+
         if tool_name not in TOOLS:
             return f"错误：工具 '{tool_name}' 不存在。可用工具：{list(TOOLS.keys())}"
 
@@ -109,6 +154,45 @@ class AgentFCPersistentExecutor:
             return result
         except Exception as e:
             return f"工具执行出错: {str(e)}"
+
+    def _summarize_for_compaction(self, transcript: str) -> str:
+        """调用当前 LLM 生成早期历史摘要；无自定义摘要器且调用失败时由调用方回退到确定性摘要。"""
+        if self.compaction_summarizer is not None:
+            return self.compaction_summarizer(transcript)
+        response = self.llm_client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": COMPACTION_SYSTEM_PROMPT},
+                {"role": "user", "content": transcript},
+            ],
+            max_tokens=512,
+        )
+        return (response.choices[0].message.content or "").strip()
+
+    def _maybe_compact_messages(self, system_prompt: str, messages: list) -> list:
+        """在调用 LLM 前检查上下文压力；避免同一消息长度下重复死循环压缩。"""
+        if len(messages) == self._last_compacted_msg_count:
+            return messages
+        result = compact_messages(
+            system_prompt,
+            messages,
+            char_budget=self.context_char_budget,
+            trigger_ratio=self.compaction_trigger_ratio,
+            summarizer=self._summarize_for_compaction,
+        )
+        if result.compacted:
+            self.compaction_count += 1
+            self._last_compacted_msg_count = len(result.messages)
+            logger.info(
+                "context_compacted",
+                extra={
+                    "before_chars": result.before_chars,
+                    "after_chars": result.after_chars,
+                    "compacted_groups": result.compacted_groups,
+                },
+            )
+            return result.messages
+        return messages
 
     def _create_task(self, question: str) -> str:
         """创建任务记录并返回 task_id"""
@@ -349,6 +433,7 @@ class AgentFCPersistentExecutor:
 
                 # 阶段 7-C：调用**之前**取时间。finished_at 在写 step 时取 ——
                 # 两者之差就是这次 LLM 调用的真实延迟（追踪的原始数据）。
+                messages = self._maybe_compact_messages(system_prompt, messages)
                 call_started_at = utc_now_ms()
                 response = self.llm_client.chat.completions.create(
                     model=self.model,
@@ -463,7 +548,7 @@ class AgentFCPersistentExecutor:
             messages.append(message)
 
             tool_names, tool_args_list, observations = [], [], []
-            for tool_call in message.tool_calls:
+            for tool_idx, tool_call in enumerate(message.tool_calls):
                 tool_name = tool_call.function.name
                 tool_args = json.loads(tool_call.function.arguments)
                 observation = self._call_tool(tool_name, tool_args)
@@ -472,10 +557,20 @@ class AgentFCPersistentExecutor:
                 tool_args_list.append(tool_args)
                 observations.append(observation)
 
+                model_observation, was_truncated = truncate_tool_output(
+                    observation,
+                    self.max_tool_output_chars,
+                    step=iteration + 1,
+                    tool_index=tool_idx,
+                )
+                if was_truncated:
+                    self._has_truncated_output = True
+                    self.truncation_count += 1
+
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tool_call.id,
-                    "content": observation,
+                    "content": model_observation,
                 })
 
             if len(tool_names) == 1:
@@ -559,6 +654,7 @@ class AgentFCPersistentExecutor:
                 - 空响应轮之后调用：那一轮没写任何 step，所以传 iteration+1。
                 传错就会出现 step 号重复（撞 UNIQUE）或空洞。
         """
+        messages = self._maybe_compact_messages(system_prompt, messages)
         call_started_at = utc_now_ms()                 # 阶段 7-C：强制收尾也是一次真调用
         response = self.llm_client.chat.completions.create(
             model=self.model,
@@ -742,17 +838,35 @@ class AgentFCPersistentExecutor:
                 else:
                     observations = [observation]
                 if tool_calls:
-                    for tool_call, tool_observation in zip(tool_calls, observations):
+                    for tool_idx, (tool_call, tool_observation) in enumerate(zip(tool_calls, observations)):
+                        model_observation, was_truncated = truncate_tool_output(
+                            tool_observation,
+                            self.max_tool_output_chars,
+                            step=iteration,
+                            tool_index=tool_idx,
+                        )
+                        if was_truncated:
+                            self._has_truncated_output = True
+                            self.truncation_count += 1
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tool_call.get("id"),
-                            "content": tool_observation,
+                            "content": model_observation,
                         })
                 else:
+                    model_observation, was_truncated = truncate_tool_output(
+                        observation,
+                        self.max_tool_output_chars,
+                        step=iteration,
+                        tool_index=0,
+                    )
+                    if was_truncated:
+                        self._has_truncated_output = True
+                        self.truncation_count += 1
                     messages.append({
                         "role": "tool",
                         "tool_call_id": f"call_{task_id}_{iteration}",
-                        "content": observation,
+                        "content": model_observation,
                     })
 
                 # 恢复 trajectory
@@ -799,6 +913,7 @@ class AgentFCPersistentExecutor:
                 if stopped:
                     return stopped
 
+                messages = self._maybe_compact_messages(system_prompt, messages)
                 call_started_at = utc_now_ms()             # 阶段 7-C：续跑同样要记延迟
                 response = self.llm_client.chat.completions.create(
                     model=self.model,
