@@ -164,3 +164,103 @@ def test_get_workflow_exposes_budget_usd(tmp_path):
 
     assert "budget_usd" in workflow          # 列存在且被查出来（值可以是 None）
     assert workflow["budget_usd"] is None
+    assert workflow["planner_input_tokens"] == 0
+    assert workflow["planner_output_tokens"] == 0
+    assert workflow["planner_duration_ms"] == 0
+
+
+def test_planner_usage_accumulates_across_retries_and_feeds_cost_budget_and_trace(tmp_path):
+    """Planner 重试花费累加落库，并同时进入 workflow_cost、90% 预算闸门与 build_trace。"""
+    import json
+    from types import SimpleNamespace
+
+    from app.cost import task_budget_status
+    from app.planner import PlannerAgent
+    from app.trace import build_trace
+    from app.workflow_store import SQLiteWorkflowStore
+    from app.workflow_submit import create_workflow_from_goal
+
+    bad_plan = SimpleNamespace(role="assistant", content="没有调工具", tool_calls=None)
+    valid_plan_args = json.dumps(
+        {
+            "nodes": [
+                {"id": "step_a", "description": "调研", "agent_type": "researcher", "depends_on": []},
+            ]
+        },
+        ensure_ascii=False,
+    )
+    good_plan = SimpleNamespace(
+        role="assistant",
+        content=None,
+        tool_calls=[
+            SimpleNamespace(
+                id="call_plan_1",
+                type="function",
+                function=SimpleNamespace(name="submit_plan", arguments=valid_plan_args),
+            )
+        ],
+    )
+
+    responses = [
+        SimpleNamespace(
+            choices=[SimpleNamespace(message=bad_plan)],
+            usage=SimpleNamespace(prompt_tokens=400, completion_tokens=100),
+        ),
+        SimpleNamespace(
+            choices=[SimpleNamespace(message=good_plan)],
+            usage=SimpleNamespace(prompt_tokens=600, completion_tokens=200),
+        ),
+    ]
+    idx = {"n": 0}
+
+    def fake_create(**_kwargs):
+        resp = responses[idx["n"]]
+        idx["n"] += 1
+        return resp
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)))
+    db_path = make_db(tmp_path, "planner_cost.db")
+    store = SQLiteWorkflowStore(db_path)
+    planner = PlannerAgent(fake_client, model=MODEL)
+
+    submitted = create_workflow_from_goal("测试目标", planner, store, budget_usd=0.00065)
+    wf_id = submitted["workflow_id"]
+
+    assert planner.last_usage["input_tokens"] == 1000
+    assert planner.last_usage["output_tokens"] == 300
+    assert planner.last_usage["attempts"] == 2
+
+    task_id = store.create_node_task(wf_id, "step_a", "调研", depends_on=[])
+    seed_step(db_path, task_id, 1, input_tokens=500, output_tokens=100)
+    cost = workflow_cost(db_path, wf_id, MODEL)
+    assert cost["planner_input_tokens"] == 1000
+    assert cost["planner_output_tokens"] == 300
+    assert cost["execution_input_tokens"] == 500
+    assert cost["execution_output_tokens"] == 100
+    assert cost["input_tokens"] == 1500
+    assert cost["output_tokens"] == 400
+    assert cost["planner_cost_usd"] == estimate_cost(MODEL, 1000, 300)
+    assert cost["execution_cost_usd"] == estimate_cost(MODEL, 500, 100)
+    assert cost["cost_usd"] == estimate_cost(MODEL, 1500, 400)
+
+    wf2 = store.create_workflow(
+        "极低预算",
+        {"nodes": [{"id": "n1", "description": "d", "agent_type": "researcher", "depends_on": []}]},
+        status="RUNNING",
+        budget_usd=0.00065,
+        planner_input_tokens=1000,
+        planner_output_tokens=300,
+        planner_duration_ms=120,
+    )
+    t2 = store.create_node_task(wf2, "n1", "d", depends_on=[])
+    budget_state = task_budget_status(db_path, t2, MODEL)
+    assert budget_state["exceeded"] is True
+    assert budget_state["spent_usd"] == estimate_cost(MODEL, 1000, 300)
+
+    trace = build_trace(store, wf_id, model=MODEL)
+    assert trace["planner"]["input_tokens"] == 1000
+    assert trace["planner"]["output_tokens"] == 300
+    assert trace["planner"]["cost_usd"] == estimate_cost(MODEL, 1000, 300)
+    assert trace["total_cost_usd"] == round(
+        estimate_cost(MODEL, 1000, 300) + estimate_cost(MODEL, 500, 100), 6
+    )

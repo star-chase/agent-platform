@@ -37,6 +37,9 @@ class SQLiteWorkflowStore:
     def create_workflow(
         self, goal: str, dag: dict[str, Any], status: str = "PLANNING",
         budget_usd: float | None = None,
+        planner_input_tokens: int = 0,
+        planner_output_tokens: int = 0,
+        planner_duration_ms: int = 0,
     ) -> str:
         """创建一个 workflow，返回 workflow_id。
 
@@ -52,8 +55,19 @@ class SQLiteWorkflowStore:
         conn = self._connect()
         try:
             conn.execute(
-                "INSERT INTO workflows (id, goal, status, dag, budget_usd) VALUES (?, ?, ?, ?, ?)",
-                (workflow_id, goal, status, json.dumps(dag, ensure_ascii=False), budget_usd),
+                "INSERT INTO workflows "
+                "(id, goal, status, dag, budget_usd, planner_input_tokens, planner_output_tokens, planner_duration_ms) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    workflow_id,
+                    goal,
+                    status,
+                    json.dumps(dag, ensure_ascii=False),
+                    budget_usd,
+                    int(planner_input_tokens or 0),
+                    int(planner_output_tokens or 0),
+                    int(planner_duration_ms or 0),
+                ),
             )
             conn.commit()
         finally:
@@ -65,9 +79,10 @@ class SQLiteWorkflowStore:
         conn = self._connect()
         try:
             row = conn.execute(
-                # budget_usd 是阶段 7-A 加的列：**加列只是第一步，读路径也要跟上** ——
-                # 漏了它端点会直接 KeyError 500（这个 bug 是真实联调抓到的，单测全绿）。
-                "SELECT id, goal, status, dag, final_output, created_at, updated_at, budget_usd "
+                "SELECT id, goal, status, dag, final_output, created_at, updated_at, budget_usd, "
+                "COALESCE(planner_input_tokens, 0) AS planner_input_tokens, "
+                "COALESCE(planner_output_tokens, 0) AS planner_output_tokens, "
+                "COALESCE(planner_duration_ms, 0) AS planner_duration_ms "
                 "FROM workflows WHERE id = ?",
                 (workflow_id,),
             ).fetchone()

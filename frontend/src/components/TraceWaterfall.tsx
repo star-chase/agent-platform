@@ -59,6 +59,12 @@ export function TraceWaterfall({ trace, cost, onSelectNode }: TraceWaterfallProp
               {budget !== null ? `上限 ${formatUsd(budget)}` : "无预算上限"}
             </span>
           </div>
+          {(cost?.planner_cost_usd !== undefined || cost?.execution_cost_usd !== undefined) && (
+            <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-slate-400">
+              <span>规划 {formatUsd(cost?.planner_cost_usd ?? 0)}</span>
+              <span>执行 {formatUsd(cost?.execution_cost_usd ?? 0)}</span>
+            </div>
+          )}
           {budget !== null && (
             <div className="mt-2.5">
               <div className="relative h-2 overflow-hidden rounded-full bg-slate-800">
@@ -159,6 +165,27 @@ export function TraceWaterfall({ trace, cost, onSelectNode }: TraceWaterfallProp
             </span>
           </div>
         </div>
+
+        {trace?.planner &&
+          (trace.planner.input_tokens > 0 ||
+            trace.planner.output_tokens > 0 ||
+            trace.planner.duration_ms > 0) && (
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-950/20 px-3 py-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-300">
+                  PLANNER
+                </span>
+                <span className="text-slate-300">DAG 规划阶段（不占用节点重试）</span>
+              </div>
+              <div className="flex items-center gap-3 font-mono text-[11px] text-slate-300">
+                <span>耗时 {formatMs(trace.planner.duration_ms)}</span>
+                <span>
+                  {formatTokens(trace.planner.input_tokens + trace.planner.output_tokens)} tok ·{" "}
+                  <span className="text-sky-300">{formatUsd(trace.planner.cost_usd)}</span>
+                </span>
+              </div>
+            </div>
+          )}
 
         {attempts.length === 0 ? (
           <div className="rounded-lg border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">

@@ -1,4 +1,5 @@
 import json
+import time
 from typing import Any
 
 from app.dag import DAG, DAGError
@@ -144,6 +145,22 @@ class PlannerAgent:
         self.max_attempts = max_attempts
         self.max_nodes = max_nodes
         self.last_error: str | None = None
+        self.last_usage: dict[str, int] = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "attempts": 0,
+            "duration_ms": 0,
+        }
+
+    @staticmethod
+    def _extract_usage(response: Any) -> tuple[int, int]:
+        usage = getattr(response, "usage", None)
+        if usage is None:
+            return 0, 0
+        return (
+            int(getattr(usage, "prompt_tokens", 0) or 0),
+            int(getattr(usage, "completion_tokens", 0) or 0),
+        )
 
     def _find_submit_plan_call(self, message: Any) -> Any | None:
         """在 LLM 返回的 message.tool_calls 里找名为 submit_plan 的那个调用。"""
@@ -156,32 +173,50 @@ class PlannerAgent:
         """把目标拆成 DAG；校验失败就把错误喂回给 LLM 重试，最多 max_attempts 次。"""
         messages = [{"role": "user", "content": goal}]
         self.last_error = None
-        for _ in range(self.max_attempts):
-            response = self.llm_client.chat.completions.create(
-                model=self.model,
-                messages=[{"role": "system", "content": PLANNER_SYSTEM_PROMPT}] + messages,
-                tools=[SUBMIT_PLAN_TOOL],
-                # 踩坑记录：DeepSeek 思考模式（deepseek-v4-flash）返回
-                # 400 "Thinking mode does not support this tool_choice"，
-                # 即不支持 {"type":"function","function":{"name":...}} 这种强制指定。
-                # 只能退到 "auto"：靠系统提示词要求它调用 + 没调用时用反馈拉回来。
-                tool_choice="auto",
-                max_tokens=2048,
-            )
-            message = response.choices[0].message
-            tool_call = self._find_submit_plan_call(message)
-            if tool_call is not None:
-                try:
-                    return plan_to_dag(extract_plan_from_tool_call(tool_call), self.max_nodes)
-                except PlannerError as error:
-                    feedback = f"你的计划不合法：{error}。请修正后重新调用 submit_plan。"
-            else:
-                feedback = "你没有调用 submit_plan 工具，请只通过 submit_plan 提交计划。"
-            self.last_error = feedback
-            messages.append(message)
-            if tool_call is not None:
-                # 工具调用必须配一条 role="tool" 的反馈，否则 API 报错（协议要求配对）
-                messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": feedback})
-            else:
-                messages.append({"role": "user", "content": feedback})
-        raise PlannerError(f"Planner 连续 {self.max_attempts} 次没有给出合法计划：{self.last_error}")
+        total_in = 0
+        total_out = 0
+        attempts = 0
+        started = time.perf_counter()
+        self.last_usage = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "attempts": 0,
+            "duration_ms": 0,
+        }
+        try:
+            for _ in range(self.max_attempts):
+                attempts += 1
+                response = self.llm_client.chat.completions.create(
+                    model=self.model,
+                    messages=[{"role": "system", "content": PLANNER_SYSTEM_PROMPT}] + messages,
+                    tools=[SUBMIT_PLAN_TOOL],
+                    tool_choice="auto",
+                    max_tokens=2048,
+                )
+                in_tok, out_tok = self._extract_usage(response)
+                total_in += in_tok
+                total_out += out_tok
+
+                message = response.choices[0].message
+                tool_call = self._find_submit_plan_call(message)
+                if tool_call is not None:
+                    try:
+                        return plan_to_dag(extract_plan_from_tool_call(tool_call), self.max_nodes)
+                    except PlannerError as error:
+                        feedback = f"你的计划不合法：{error}。请修正后重新调用 submit_plan。"
+                else:
+                    feedback = "你没有调用 submit_plan 工具，请只通过 submit_plan 提交计划。"
+                self.last_error = feedback
+                messages.append(message)
+                if tool_call is not None:
+                    messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": feedback})
+                else:
+                    messages.append({"role": "user", "content": feedback})
+            raise PlannerError(f"Planner 连续 {self.max_attempts} 次没有给出合法计划：{self.last_error}")
+        finally:
+            self.last_usage = {
+                "input_tokens": total_in,
+                "output_tokens": total_out,
+                "attempts": attempts,
+                "duration_ms": int((time.perf_counter() - started) * 1000),
+            }

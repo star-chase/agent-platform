@@ -285,9 +285,7 @@ def decide_approval_endpoint(approval_id: str, decision: ApprovalDecisionRequest
 
 @app.get("/workflows/{workflow_id}/cost")
 def workflow_cost_report(workflow_id: str):
-    """这个 workflow 花了多少 token、多少钱（阶段 7-A）。"""
-    # 已知缺口：**Planner 那次调用没有记账** —— 它不在 steps 表里，
-    # 所以这里算的只是"执行阶段"的成本，不含规划成本。
+    """这个 workflow 花了多少 token、多少钱（含 Planner 规划 + 执行节点明细）。"""
     store = SQLiteWorkflowStore(get_db_path())
     workflow = store.get_workflow(workflow_id)
     if workflow is None:

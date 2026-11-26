@@ -419,8 +419,14 @@ def _ensure_schema_sqlite(conn: Connection) -> None:
             conn.execute(f"ALTER TABLE steps ADD COLUMN {column} {ddl}")
 
     workflow_columns = {row[1] for row in conn.execute("PRAGMA table_info(workflows)").fetchall()}
-    if "budget_usd" not in workflow_columns:
-        conn.execute("ALTER TABLE workflows ADD COLUMN budget_usd REAL")
+    for column, ddl in (
+        ("budget_usd", "REAL"),
+        ("planner_input_tokens", "INTEGER DEFAULT 0"),
+        ("planner_output_tokens", "INTEGER DEFAULT 0"),
+        ("planner_duration_ms", "INTEGER DEFAULT 0"),
+    ):
+        if column not in workflow_columns:
+            conn.execute(f"ALTER TABLE workflows ADD COLUMN {column} {ddl}")
 
 
 def _ensure_schema_postgres(conn: Connection) -> None:
@@ -514,3 +520,6 @@ def _ensure_schema_postgres(conn: Connection) -> None:
     conn.execute("ALTER TABLE steps ADD COLUMN IF NOT EXISTS input_tokens INTEGER DEFAULT 0")
     conn.execute("ALTER TABLE steps ADD COLUMN IF NOT EXISTS output_tokens INTEGER DEFAULT 0")
     conn.execute("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS budget_usd REAL")
+    conn.execute("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS planner_input_tokens INTEGER DEFAULT 0")
+    conn.execute("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS planner_output_tokens INTEGER DEFAULT 0")
+    conn.execute("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS planner_duration_ms INTEGER DEFAULT 0")

@@ -151,34 +151,53 @@ def task_cost(db_path: str | None, task_id: str, model: str) -> dict[str, Any]:
 
 
 def workflow_cost(db_path: str | None, workflow_id: str, model: str) -> dict[str, Any]:
-    """汇总一个 workflow 下**所有子任务**的 token 与成本。
+    """汇总一个 workflow 的全部 token 与成本（规划阶段 Planner + 执行阶段所有子任务）。
 
-    返回：{"input_tokens": ..., "output_tokens": ..., "cost_usd": ...}
-
-    steps 表里没有 workflow_id，所以必须 JOIN tasks 才能按 workflow 汇总。
-    （真实取舍：每个表都冗余一份 workflow_id 查询更快，但一致性要自己保证；
-      JOIN 一致，但查询更重。）
+    返回总计（`input_tokens` / `output_tokens` / `cost_usd`，90% 预算闸门直接读它）
+    以及规划与执行两段的拆解明细。
     """
     conn = connect(db_path)
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT 
-            COALESCE(SUM(s.input_tokens), 0) AS total_input_tokens,
-            COALESCE(SUM(s.output_tokens), 0) AS total_output_tokens
-        FROM steps s
-        JOIN tasks t ON s.task_id = t.id
-        WHERE t.workflow_id = ?
-        """,
-        (workflow_id,)
-    )
-    result = cursor.fetchone()
-    total_input_tokens = result[0]
-    total_output_tokens = result[1]
-    cost = estimate_cost(model, total_input_tokens, total_output_tokens)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT 
+                COALESCE(SUM(s.input_tokens), 0) AS total_input_tokens,
+                COALESCE(SUM(s.output_tokens), 0) AS total_output_tokens
+            FROM steps s
+            JOIN tasks t ON s.task_id = t.id
+            WHERE t.workflow_id = ?
+            """,
+            (workflow_id,)
+        )
+        exec_row = cursor.fetchone()
+        exec_input_tokens = int(exec_row[0] or 0) if exec_row else 0
+        exec_output_tokens = int(exec_row[1] or 0) if exec_row else 0
+
+        wf_row = conn.execute(
+            "SELECT COALESCE(planner_input_tokens, 0), COALESCE(planner_output_tokens, 0) "
+            "FROM workflows WHERE id = ?",
+            (workflow_id,),
+        ).fetchone()
+        planner_input_tokens = int(wf_row[0] or 0) if wf_row else 0
+        planner_output_tokens = int(wf_row[1] or 0) if wf_row else 0
+    finally:
+        conn.close()
+
+    total_input_tokens = exec_input_tokens + planner_input_tokens
+    total_output_tokens = exec_output_tokens + planner_output_tokens
+    planner_cost = estimate_cost(model, planner_input_tokens, planner_output_tokens)
+    execution_cost = estimate_cost(model, exec_input_tokens, exec_output_tokens)
+    total_cost = estimate_cost(model, total_input_tokens, total_output_tokens)
 
     return {
         "input_tokens": total_input_tokens,
         "output_tokens": total_output_tokens,
-        "cost_usd": cost
+        "cost_usd": total_cost,
+        "planner_input_tokens": planner_input_tokens,
+        "planner_output_tokens": planner_output_tokens,
+        "planner_cost_usd": planner_cost,
+        "execution_input_tokens": exec_input_tokens,
+        "execution_output_tokens": exec_output_tokens,
+        "execution_cost_usd": execution_cost,
     }

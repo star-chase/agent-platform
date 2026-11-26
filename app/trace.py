@@ -212,6 +212,11 @@ def build_trace(
     if started_values and finished_values:
         wall_ms = int((max(finished_values) - min(started_values)).total_seconds() * 1000)
 
+    planner_in = int(workflow.get("planner_input_tokens") or 0)
+    planner_out = int(workflow.get("planner_output_tokens") or 0)
+    planner_ms = int(workflow.get("planner_duration_ms") or 0)
+    planner_cost = estimate_cost(model, planner_in, planner_out)
+
     return {
         "workflow_id": workflow_id,
         "goal": workflow["goal"],
@@ -219,6 +224,12 @@ def build_trace(
         "created_at": workflow["created_at"],
         "updated_at": workflow["updated_at"],
         "duration_ms": wall_ms,
+        "planner": {
+            "duration_ms": planner_ms,
+            "input_tokens": planner_in,
+            "output_tokens": planner_out,
+            "cost_usd": planner_cost,
+        },
         "attempts": attempts,
         "nodes": node_list,
         "critical_path": critical_path,
@@ -226,5 +237,5 @@ def build_trace(
         "slowest_node": slowest_node,
         "most_tokens_node": most_tokens_node,
         "slowest_llm_call": slowest_step,
-        "total_cost_usd": round(sum(item["cost_usd"] for item in attempts), 6),
+        "total_cost_usd": round(planner_cost + sum(item["cost_usd"] for item in attempts), 6),
     }

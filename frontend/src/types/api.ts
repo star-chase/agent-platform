@@ -89,6 +89,19 @@ export interface WorkflowCostReport {
   input_tokens: number;
   output_tokens: number;
   cost_usd: number;
+  planner_input_tokens?: number;
+  planner_output_tokens?: number;
+  planner_cost_usd?: number;
+  execution_input_tokens?: number;
+  execution_output_tokens?: number;
+  execution_cost_usd?: number;
+}
+
+export interface PlannerTraceSummary {
+  duration_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
 }
 
 export interface TraceAttempt {
@@ -135,6 +148,7 @@ export interface WorkflowTrace {
   created_at: string;
   updated_at: string;
   duration_ms: number | null;
+  planner?: PlannerTraceSummary;
   attempts: TraceAttempt[];
   nodes: TraceNodeSummary[];
   critical_path: string[];

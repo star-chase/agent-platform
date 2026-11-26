@@ -31,9 +31,20 @@ def create_workflow_from_goal(
         dag = planner.plan(goal)
     except PlannerError as error:
         raise ValueError(str(error)) from error
-    workflow_id = store.create_workflow(
-        goal, dag_to_plan(dag), status="RUNNING", budget_usd=budget_usd
-    )
+
+    planner_usage = getattr(planner, "last_usage", None) or {}
+    planner_in = int(planner_usage.get("input_tokens", 0) or 0)
+    planner_out = int(planner_usage.get("output_tokens", 0) or 0)
+    planner_ms = int(planner_usage.get("duration_ms", 0) or 0)
+
+    create_kwargs: dict[str, Any] = {"status": "RUNNING", "budget_usd": budget_usd}
+    if planner_in or planner_out or planner_ms:
+        create_kwargs.update(
+            planner_input_tokens=planner_in,
+            planner_output_tokens=planner_out,
+            planner_duration_ms=planner_ms,
+        )
+    workflow_id = store.create_workflow(goal, dag_to_plan(dag), **create_kwargs)
     return {
         "workflow_id": workflow_id,
         "goal": goal,
