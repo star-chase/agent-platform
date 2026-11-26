@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.12%2B-3776ab)](requirements.txt)
-[![Tests](https://img.shields.io/badge/tests-276%20passed-2ea043)](tests)
+[![Tests](https://img.shields.io/badge/tests-280%20passed-2ea043)](tests)
 [![Evals](https://img.shields.io/badge/evals-24%20scenarios-7c3aed)](evals)
 
 ---
@@ -38,6 +38,8 @@
    每一步都落库：token / 成本 / 耗时 / 状态 —— 可查询、可恢复、可审计
 ```
 
+模型调用是真的。内置 `search` 不是网页搜索：`app/tools.py` 里只有四条本地数据（北京、上海、Python、Agent），查询里包含这些词才命中，否则返回「未找到关于 '…' 的信息」。拿它去搜新闻，模型会连「AI」也落空，然后写成「检索通道不可用」——工具没挂，是词典里没有这些词。这条先留着，离线测试和上面的人口例子都靠它；真要上网，另加一个工具并放进角色的 `tools` 列表（见 `app/agent_profiles.py`），不要改这四条。
+
 **能回答的问题**（不是"能跑"，是"能说清楚"）：
 
 | 问题 | 从哪看 |
@@ -62,7 +64,7 @@ docker compose up --build              # 起 postgres + redis + api + orchestrat
 docker compose up --build --scale worker=3
 ```
 
-打开 http://localhost:8000/docs 看 API。
+打开 http://localhost:8000/ 使用页面，http://localhost:8000/docs 看 API。
 
 ### 方式二：本地开发（SQLite，零外部服务，测试 1 秒跑完）
 
@@ -77,12 +79,14 @@ python -m app.orchestrator              # 终端 2：编排
 python -m app.worker                    # 终端 3：执行（可以起多个）
 ```
 
+API 起来后打开 http://localhost:8000/ 。
+
 ```bash
 curl -X POST localhost:8000/workflows -H 'Content-Type: application/json' \
   -d '{"goal":"分别查一下北京和上海的人口，写一段对比总结","budget_usd":0.05}'
 ```
 
-测试：`python -m pytest tests/ -q` → **276 passed**（口径：`tests/test_*.py` 中的 `test_*` 函数，当前仓库无 `@parametrize` 展开；不需要网络、不需要数据库、不需要 Redis）。`app/` 下 41 个 Python 模块、6114 行（`wc -l`，含 `__init__.py`）。
+测试：`python -m pytest tests/ -q` → **280 passed**（不需要网络、不需要数据库、不需要 Redis）。
 
 场景评测：`python -m evals.run_evals --check` → **24/24 场景通过**（同样离线可跑，覆盖计划校验 / 调度终态 / 治理 / 成本四类场景，报告见 `evals/report.md`）。
 
@@ -357,3 +361,4 @@ python -m app.mcp.server                # stdio 服务
   类型升级是第二步（改动面在读写边界）。
 - **编排器不可横向扩展**（有状态）。多副本需要引入分布式锁或 leader 选举。
 - **没有做速率限制和鉴权** —— 这是个学习项目，不是可以直接上公网的服务。
+- **`search` 不是网页搜索**，只有北京 / 上海 / Python / Agent 四条本地数据。查不到返回「未找到」，不是索引故障。

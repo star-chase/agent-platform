@@ -235,6 +235,29 @@ class SQLiteWorkflowStore:
             "attempts": attempts,
         }
 
+    def list_recent(self, limit: int = 20) -> list[dict[str, Any]]:
+        """返回最近的 workflow 摘要，供首页列表使用。
+
+        不读 dag：列表只需要目标、状态和预算。
+        排序只用 created_at。不能写 rowid —— PostgreSQL 的 workflows 表没有 seq，
+        而 app/db.py 会把 SQL 里的 rowid 改写成 seq，这条查询会直接失败。
+        """
+        try:
+            bounded = int(limit)
+        except (TypeError, ValueError):
+            bounded = 20
+        bounded = min(50, max(1, bounded))
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT id, goal, status, budget_usd, created_at, updated_at "
+                "FROM workflows ORDER BY created_at DESC LIMIT ?",
+                (bounded,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [dict(row) for row in rows]
+
     def list_workflow_ids_by_status(self, status: str) -> list[str]:
         """列出某个状态的所有 workflow id（编排进程用它找出待推进的 workflow）。"""
         if status not in WORKFLOW_STATUSES:

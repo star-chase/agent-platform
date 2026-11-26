@@ -26,6 +26,7 @@ RUN useradd --create-home --shell /usr/sbin/nologin appuser
 # 这个坑在本地怎么都复现不了（本地就是那个属主），只在容器里炸。
 # 两条一起给：属主换成 appuser + 权限兜底可读。
 COPY --chown=appuser:appuser app/ ./app/
+COPY --chown=appuser:appuser web/ ./web/
 
 # 不以 root 跑应用：容器逃逸时拿到的权限小得多。
 # 顺带解决一个实际问题：root 写的文件属主是 root，挂载卷之后宿主机改不动。

@@ -156,6 +156,42 @@ def test_scheduling_state_is_empty_for_new_workflow(tmp_path):
     }
 
 
+def test_list_recent_returns_newest_summary_without_dag(tmp_path):
+    store = make_store(tmp_path)
+    older = store.create_workflow("旧目标", SAMPLE_DAG, status="COMPLETED")
+    newer = store.create_workflow("新目标", SAMPLE_DAG, status="RUNNING", budget_usd=0.5)
+    conn = sqlite3.connect(store.db_path)
+    try:
+        conn.execute(
+            "UPDATE workflows SET created_at = ? WHERE id = ?",
+            ("2026-01-01 00:00:00.000", older),
+        )
+        conn.execute(
+            "UPDATE workflows SET created_at = ? WHERE id = ?",
+            ("2026-03-01 00:00:00.000", newer),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    rows = store.list_recent()
+    assert [row["id"] for row in rows] == [newer, older]
+    assert rows[0]["goal"] == "新目标"
+    assert rows[0]["status"] == "RUNNING"
+    assert rows[0]["budget_usd"] == 0.5
+    assert set(rows[0]) == {
+        "id", "goal", "status", "budget_usd", "created_at", "updated_at",
+    }
+
+
+def test_list_recent_caps_at_fifty(tmp_path):
+    store = make_store(tmp_path)
+    for index in range(51):
+        store.create_workflow(f"目标{index}", {"nodes": []}, status="PLANNING")
+    assert len(store.list_recent(1000)) == 50
+    assert len(store.list_recent(0)) == 1
+
+
 def test_list_workflow_ids_by_status(tmp_path):
     store = make_store(tmp_path)
     running_id = store.create_workflow("运行中", SAMPLE_DAG, status="RUNNING")

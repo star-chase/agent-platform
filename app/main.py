@@ -1,7 +1,10 @@
 import atexit
 import json
 import logging
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -317,6 +320,17 @@ async def get_workflow_trace(workflow_id: str):
     return trace
 
 
+@app.get("/workflows")
+def list_workflows(limit: int = 20):
+    """首页用的最近记录。只返回摘要，不带 DAG。
+
+    用 def：内部是阻塞的数据库读，交给 FastAPI 线程池
+    （和 /approvals/pending 同一条规则）。
+    """
+    store = SQLiteWorkflowStore(get_db_path())
+    return {"workflows": store.list_recent(limit)}
+
+
 @app.get("/workflows/{workflow_id}")
 async def get_workflow_detail(workflow_id: str):
     """返回 workflow 详情 + 全部子任务（每个节点的状态和产出）。"""
@@ -325,3 +339,9 @@ async def get_workflow_detail(workflow_id: str):
     if workflow is None:
         raise HTTPException(status_code=404, detail="workflow 不存在")
     return {"workflow": workflow, "tasks": store.list_node_tasks(workflow_id)}
+
+
+# 页面放在全部 API 路由之后挂载。Starlette 按注册顺序匹配，
+# 这样 /workflows、/health、/docs 不会被静态文件抢走。
+_WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+app.mount("/", StaticFiles(directory=_WEB_DIR, html=True), name="ui")

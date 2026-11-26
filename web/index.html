@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Platform</title>
+  <link rel="stylesheet" href="/styles.css?v=1">
+</head>
+<body>
+  <div class="shell">
+    <header class="top">
+      <h1>Agent Platform</h1>
+      <p>把一句话目标拆成可以并行执行的步骤。</p>
+    </header>
+
+    <div class="layout">
+      <aside class="side">
+        <form id="submit-form" class="panel">
+          <h2 class="section">新目标</h2>
+          <label for="goal">目标</label>
+          <textarea id="goal" name="goal" required placeholder="分别查一下北京和上海的人口，写一段对比总结"></textarea>
+          <label for="budget">预算（美元，可空）</label>
+          <input id="budget" name="budget" type="number" min="0" step="0.01" inputmode="decimal" placeholder="不填则不限">
+          <button class="primary" type="submit">提交</button>
+          <p id="form-error" class="form-error" hidden></p>
+        </form>
+
+        <section class="panel">
+          <h2 class="section">最近</h2>
+          <div id="recent"></div>
+        </section>
+
+        <section class="panel">
+          <h2 class="section">待审批</h2>
+          <div id="approvals"></div>
+        </section>
+      </aside>
+
+      <main id="stage">
+        <p id="empty" class="empty">在左侧提交一个目标，或从最近的记录里打开。</p>
+        <div id="workflow" hidden>
+          <header class="wf-head">
+            <div>
+              <p id="wf-id" class="kicker"></p>
+              <h2 id="wf-goal"></h2>
+            </div>
+            <span id="wf-status" class="pill"></span>
+          </header>
+          <div id="metrics" class="metrics"></div>
+          <p id="metrics-error" class="form-error" hidden></p>
+          <div class="dag-scroll">
+            <div id="dag-board" class="dag-board"></div>
+          </div>
+          <section id="node-panel" class="block" hidden></section>
+          <section id="final-panel" class="block" hidden>
+            <h3>最终结果</h3>
+            <pre id="final-output" class="answer"></pre>
+          </section>
+          <details id="trace-panel" class="block">
+            <summary>关键路径</summary>
+            <div id="trace-body" class="trace-body"></div>
+          </details>
+        </div>
+        <p id="stage-error" class="form-error" hidden></p>
+      </main>
+    </div>
+  </div>
+  <script src="/app.js?v=1" defer></script>
+</body>
+</html>
