@@ -162,7 +162,7 @@ async def task_events(task_id: str):
             # 这里原本硬编码了一份终态列表，和 cancellation.TERMINAL_STATUSES
             # 是**同一份知识的两份拷贝** —— 加 BUDGET_EXCEEDED 时必然漏掉一处。
             # 改成 import TERMINAL_STATUSES 用同一份常量（同族问题：加状态要 grep 所有快照）。
-            return row is None or row[0] in cancellation.TERMINAL_STATUSES
+            return row is None or row[0] in TERMINAL_STATUSES
         finally:
             conn.close()
 

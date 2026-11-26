@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.12%2B-3776ab)](requirements.txt)
-[![Tests](https://img.shields.io/badge/tests-280%20passed-2ea043)](tests)
+[![Tests](https://img.shields.io/badge/tests-288%20passed-2ea043)](tests)
 [![Evals](https://img.shields.io/badge/evals-24%20scenarios-7c3aed)](evals)
 
 ---
@@ -86,9 +86,25 @@ curl -X POST localhost:8000/workflows -H 'Content-Type: application/json' \
   -d '{"goal":"分别查一下北京和上海的人口，写一段对比总结","budget_usd":0.05}'
 ```
 
-测试：`python -m pytest tests/ -q` → **280 passed**（不需要网络、不需要数据库、不需要 Redis）。
+测试：`python -m pytest tests/ -q` → **288 passed**（不需要网络、不需要数据库、不需要 Redis）。
 
-场景评测：`python -m evals.run_evals --check` → **24/24 场景通过**（同样离线可跑，覆盖计划校验 / 调度终态 / 治理 / 成本四类场景，报告见 `evals/report.md`）。
+场景评测：`python -m evals.run_evals --check` → **24/24 场景通过**（同样离线可跑，覆盖计划校验 / 调度终态 / 治理 / 成本四类场景，报告见 `evals/report.md`）；Single-Agent vs Multi-Agent 同预算对照实验见 `evals/compare-report.md`；上下文截断回读与配对安全压缩见 `app/context_compaction.py` 与 `docs/harness-dsh.md`。
+
+### 前端可视化工作台（React 19 + TypeScript + React Flow）
+
+源码位于 `frontend/`，构建产物输出至 `web/` 由 FastAPI 同源托管在 `/`（免 CORS，Docker 一键打包）：
+
+- **DAG 实时拓扑视图**（React Flow）：按依赖自动分层展示节点角色、重试次数、关键路径高亮与实时状态流转；点击节点展开右侧步骤抽屉（工具入参/出参、截断回读标记、协作取消任务）；
+- **SSE 健壮订阅**：对接后端「先订阅再吐快照」事件流，支持指数退避自动重连与终态自动关闭；
+- **HITL 审批队列**：实时展示待审批节点，支持填写审批意见并批准/拒绝驱动 DAG 继续或终止；
+- **Trace 瀑布流 & 90% 预算闸门**：可视化 `duration_ms` vs `llm_ms` 耗时拆解、关键路径链与 90% 预算进度条。
+
+```bash
+cd frontend
+pnpm install
+pnpm dev       # 本地热重载开发（Vite 自动代理 API/SSE 到 127.0.0.1:8000）
+pnpm build     # 类型检查 + 编译输出到 ../web/
+```
 
 ---
 

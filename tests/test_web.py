@@ -5,6 +5,7 @@
 """
 
 import inspect
+import re
 import sqlite3
 
 from fastapi.testclient import TestClient
@@ -54,11 +55,14 @@ def test_index_and_workflow_list(tmp_path, monkeypatch):
         assert page.status_code == 200
         assert "text/html" in page.headers["content-type"]
         assert "Agent Platform" in page.text
-        assert 'src="/app.js' in page.text
+        assert '<div id="root"></div>' in page.text
 
-        script = client.get("/app.js")
+        # 验证编译后的 React + TypeScript 静态资源可被 FastAPI 同源托管访问
+        match = re.search(r'src="(/assets/[^"]+\.js)"', page.text)
+        assert match is not None, f"未在首页找到编译后的前端脚本引用：{page.text}"
+        script = client.get(match.group(1))
         assert script.status_code == 200
-        assert "openWorkflow" in script.text
+        assert "javascript" in script.headers["content-type"]
 
         health = client.get("/health")
         assert health.status_code == 200
