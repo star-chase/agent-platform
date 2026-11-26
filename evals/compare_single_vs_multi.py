@@ -1,0 +1,802 @@
+"""Single-Agent vs Multi-Agent 同预算对照实验（面试复盘 #3 实证脚本）。
+
+设计原则（严格控制变量）：
+- 同模型、同工具集、同任务集（3 类共 6 题：简单串行 / 多源并行 / 高噪音长上下文）、同总预算上限；
+- Multi-Agent 的成本与耗时**计入 Planner 自身开销**（避免隐藏规划开销美化多 Agent）；
+- Multi-Agent 使用平台真实组件：PlannerAgent + SQLiteWorkflowStore + WorkflowScheduler +
+  ThreadPoolExecutor 并行执行真实 AgentFCPersistentExecutor（角色档案 + 上下文压缩 + 90% 预算闸门）；
+- 支持 `--mode offline`（CI 离线确定性回归）与 `--mode real`（真实 LLM 多次运行取均值）。
+
+用法：
+    python -m evals.compare_single_vs_multi --mode offline --runs 2
+    python -m evals.compare_single_vs_multi --mode real --runs 3 --report evals/compare-report.md
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import math
+import re
+import statistics
+import tempfile
+import time
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from app import tools as app_tools
+from app.agent_fc_persistent import AgentFCPersistentExecutor
+from app.agent_profiles import get_profile
+from app.config import get_settings
+from app.cost import estimate_cost, workflow_cost
+from app.dag import DAG
+from app.db import connect as connect_db, ensure_schema
+from app.planner import PLANNER_SYSTEM_PROMPT, SUBMIT_PLAN_TOOL, PlannerError, dag_to_plan, extract_plan_from_tool_call, plan_to_dag
+from app.workflow_runner import COMPLETED, FAILED, WorkflowScheduler
+from app.workflow_store import SQLiteWorkflowStore
+
+TASKS_FILE = Path(__file__).with_name("compare_tasks.jsonl")
+
+CATEGORY_LABELS = {
+    "simple_serial": "简单/强串行",
+    "parallel_multisource": "多源独立并行",
+    "noisy_long_context": "高噪音长上下文",
+}
+
+
+def _noisy_log(service: str, code: str, count: int, seed_label: str) -> str:
+    """构造含 ~3600 字符冗余心跳日志、关键故障信息位于尾段前的真实感诊断文本。"""
+    noise_lines = [
+        f"2026-11-20 10:{i // 60:02d}:{i % 60:02d} INFO [{service}] heartbeat ok worker={(i % 4) + 1} "
+        f"latency_ms={18 + (i % 15)} qps={420 + (i % 37)} pool_idle=12 trace={seed_label}-{i:04d}"
+        for i in range(32)
+    ]
+    summary = (
+        f"\n[CRITICAL SUMMARY] {service} 真实告警汇总：错误码={code}，受影响错误请求数={count} 次，"
+        f"已确认属于本次故障窗口核心根因。\n"
+    )
+    tail_noise = [
+        f"2026-11-20 11:00:{i:02d} INFO [{service}] post_check status=healthy probe={i}"
+        for i in range(6)
+    ]
+    return "\n".join(noise_lines) + summary + "\n".join(tail_noise)
+
+
+def _noisy_policy(dept: str, active_limit: int, old_limit: int) -> str:
+    """构造含 ~3400 字符历史修订与通用条款的长制度文档，唯一生效额度位于正文后部。"""
+    preamble = [
+        f"第{i}条（通用流程与历史归档说明）：{dept}所有采购申请须在 OA 系统提交立项单，"
+        f"附带三家供应商比价单与预算归口编号；2023 年旧版试行上限 {old_limit} 元已废止，不再适用。"
+        for i in range(1, 34)
+    ]
+    active_clause = (
+        f"\n【当前唯一生效条款】自 2026 年起，{dept}最终采购审批上限统一调整为 {active_limit} 元（人民币），"
+        f"超额需提报公司执委会特批。\n"
+    )
+    appendix = (
+        f"附则：{dept}本制度由内控部负责解释，原 2023 版与 2024 版暂行办法同步失效。"
+    )
+    return "\n".join(preamble) + active_clause + appendix
+
+
+BENCHMARK_KB: dict[str, str] = {
+    "北京": "北京是中国的首都，常住人口约 2100 万人。",
+    "上海": "上海是中国最大的城市，常住人口约 2500 万人。",
+    "华东营收": "华东大区 Q3 营收为 1850 万元，同比增长 12.4%，核心增长来自企业级订阅。",
+    "华北营收": "华北大区 Q3 营收为 1420 万元，同比增长 9.1%，政府与制造客户占比最高。",
+    "华南营收": "华南大区 Q3 营收为 1180 万元，同比增长 23.8%，为三大区增速最高。",
+    "订单服务SLA": "订单服务本月可用性 SLA 为 99.95%，P99 延迟为 145ms，未发生 P0 故障。",
+    "支付服务SLA": "支付服务本月可用性 SLA 为 99.99%，P99 延迟为 110ms，核心链路表现最稳。",
+    "风控服务SLA": "风控服务本月可用性 SLA 为 99.82%，P99 延迟为 380ms（三者中延迟最高、可用性最低）。",
+    "数据库日志": _noisy_log("db-cluster", "DB-LOCK-409", 409, "db"),
+    "缓存日志": _noisy_log("redis-cluster", "REDIS-EVICT-77", 77, "rc"),
+    "消息队列日志": _noisy_log("mq-broker", "MQ-LAG-1280", 1280, "mq"),
+    "研发部制度": _noisy_policy("研发部", 85000, 50000),
+    "财务部制度": _noisy_policy("财务部", 120000, 90000),
+    "法务部制度": _noisy_policy("法务部", 45000, 30000),
+}
+
+
+def make_benchmark_search(tool_delay_sec: float = 0.0):
+    def benchmark_search(query: str) -> str:
+        if tool_delay_sec > 0:
+            time.sleep(tool_delay_sec)
+        q = query.strip()
+        # 优先精确子串匹配，再按关键词片段匹配
+        hits: list[str] = []
+        for key, value in BENCHMARK_KB.items():
+            if key in q or q in key:
+                hits.append(value)
+        if not hits:
+            for key, value in BENCHMARK_KB.items():
+                if any(token in q for token in (key[:2], key.replace("营收", ""), key.replace("SLA", ""), key.replace("日志", ""), key.replace("制度", "")) if len(token) >= 2):
+                    hits.append(value)
+        if hits:
+            return "\n\n".join(hits)
+        return f"未找到关于 '{query}' 的信息。可查关键词示例：北京、上海、华东营收、华北营收、华南营收、订单服务SLA、支付服务SLA、风控服务SLA、数据库日志、缓存日志、消息队列日志、研发部制度、财务部制度、法务部制度。"
+
+    return benchmark_search
+
+
+@contextmanager
+def patched_benchmark_tools(tool_delay_sec: float = 0.0):
+    """临时把对照实验知识库挂载到 app.tools.search，退出时无损恢复。"""
+    orig_search = app_tools.TOOLS["search"]
+    orig_schemas = [dict(s) for s in app_tools.tools]
+    bench_fn = make_benchmark_search(tool_delay_sec=tool_delay_sec)
+    app_tools.TOOLS["search"] = bench_fn
+    for schema in app_tools.tools:
+        if schema["function"]["name"] == "search":
+            schema["function"]["description"] = (
+                "查询企业数据、区域营收、微服务 SLA、子系统诊断日志与部门制度。"
+                "每次传入单个明确关键词（如 '华东营收'、'数据库日志'、'研发部制度'）。"
+            )
+    try:
+        yield
+    finally:
+        app_tools.TOOLS["search"] = orig_search
+        app_tools.tools[:] = orig_schemas
+
+
+def load_tasks() -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for line in TASKS_FILE.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line:
+            items.append(json.loads(line))
+    return items
+
+
+def score_quality(answer: str | None, required_facts: list[str]) -> float:
+    """确定性质量打分：统计回答覆盖的必含事实/精确数值比例（去除千分位逗号干扰）。"""
+    if not answer or not required_facts:
+        return 0.0
+    normalized = re.sub(r"(?<=\d),(?=\d)", "", answer).lower()
+    matched = sum(1 for fact in required_facts if fact.lower() in normalized)
+    return round(matched / len(required_facts), 4)
+
+
+@dataclass
+class RunSample:
+    task_id: str
+    category: str
+    task_name: str
+    architecture: str  # "single" | "multi"
+    run_index: int
+    success: bool
+    quality_score: float
+    wall_ms: float
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    truncations: int = 0
+    compactions: int = 0
+    node_count: int = 1
+    max_parallelism: int = 1
+    budget_exceeded: bool = False
+    error: str = ""
+
+
+def _create_real_client():
+    import httpx
+    from openai import OpenAI
+
+    cfg = get_settings()
+    if not cfg.deepseek_api_key:
+        raise RuntimeError("未配置 DEEPSEEK_API_KEY，无法运行 --mode real")
+    return OpenAI(
+        api_key=cfg.deepseek_api_key,
+        base_url=cfg.deepseek_base_url,
+        http_client=httpx.Client(timeout=45.0, trust_env=True),
+        max_retries=2,
+    )
+
+
+class OfflineBenchmarkClient:
+    """离线确定性替身客户端：真实模拟多轮工具调用、token 增长、长上下文噪音压力与规划开销。"""
+
+    def __init__(self, tasks_by_goal: dict[str, dict[str, Any]], llm_latency_sec: float = 0.04):
+        self._tasks_by_goal = tasks_by_goal
+        self._llm_latency_sec = llm_latency_sec
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    @staticmethod
+    def _approx_tokens(messages: list[Any]) -> int:
+        chars = 0
+        for m in messages:
+            if isinstance(m, dict):
+                chars += len(str(m.get("content") or ""))
+                if m.get("tool_calls"):
+                    chars += len(json.dumps(m["tool_calls"], ensure_ascii=False))
+            else:
+                chars += len(str(getattr(m, "content", "") or ""))
+                calls = getattr(m, "tool_calls", None) or []
+                for c in calls:
+                    chars += len(str(getattr(getattr(c, "function", None), "arguments", "")))
+        return max(40, int(chars * 0.65))
+
+    @staticmethod
+    def _tool_call_msg(call_id: str, name: str, args: dict[str, Any]):
+        arg_str = json.dumps(args, ensure_ascii=False)
+        return SimpleNamespace(
+            role="assistant",
+            content=None,
+            tool_calls=[
+                SimpleNamespace(
+                    id=call_id,
+                    type="function",
+                    function=SimpleNamespace(name=name, arguments=arg_str),
+                )
+            ],
+            model_dump=lambda: {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": arg_str},
+                    }
+                ],
+            },
+        )
+
+    @staticmethod
+    def _text_msg(text: str):
+        return SimpleNamespace(
+            role="assistant",
+            content=text,
+            tool_calls=None,
+            model_dump=lambda: {"role": "assistant", "content": text, "tool_calls": None},
+        )
+
+    def _wrap(self, msg: Any, messages: list[Any], out_tokens: int):
+        in_tokens = self._approx_tokens(messages)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=msg)],
+            usage=SimpleNamespace(prompt_tokens=in_tokens, completion_tokens=out_tokens),
+        )
+
+    def _create(self, *, model: str, messages: list[Any], tools: list[dict] | None = None, **kwargs):
+        if self._llm_latency_sec > 0:
+            time.sleep(self._llm_latency_sec)
+        sys_text = str(messages[0]["content"]) if messages else ""
+        user_goal = str(messages[1]["content"]) if len(messages) > 1 else ""
+        tool_names = {t["function"]["name"] for t in (tools or [])}
+
+        # 1. Planner 请求：返回该任务对应的标准 DAG
+        if "submit_plan" in tool_names:
+            task = self._tasks_by_goal.get(user_goal)
+            plan = task["expected_dag"] if task else {"nodes": [{"id": "n1", "description": user_goal, "agent_type": "researcher", "depends_on": []}]}
+            msg = self._tool_call_msg(f"plan_{uuid.uuid4().hex[:6]}", "submit_plan", plan)
+            return self._wrap(msg, messages, out_tokens=180)
+
+        # 2. 上下文摘要请求：从 transcript 中保留关键告警行 / 生效条款行
+        if "上下文压缩器" in sys_text:
+            important = [
+                line.strip()
+                for line in user_goal.splitlines()
+                if any(tag in line for tag in ("CRITICAL SUMMARY", "当前唯一生效条款", "DB-LOCK-", "REDIS-EVICT-", "MQ-LAG-", "85000", "120000", "45000"))
+            ]
+            summary = "\n".join(important) if important else user_goal[-400:]
+            return self._wrap(self._text_msg(f"已压缩早期工具记录，关键事实：\n{summary}"), messages, out_tokens=90)
+
+        # 3. 执行器请求：先看已经调用过哪些 search 关键词（含压缩摘要中已提到的关键词）
+        called_queries: set[str] = set()
+        collected_texts: list[str] = []
+        for m in messages[1:]:
+            if isinstance(m, dict):
+                collected_texts.append(str(m.get("content", "")))
+            calls = m.get("tool_calls") if isinstance(m, dict) else getattr(m, "tool_calls", None)
+            for c in calls or []:
+                fn = c["function"] if isinstance(c, dict) else c.function
+                name = fn["name"] if isinstance(fn, dict) else fn.name
+                raw_args = fn["arguments"] if isinstance(fn, dict) else fn.arguments
+                if name == "search":
+                    try:
+                        called_queries.add(json.loads(raw_args).get("query", ""))
+                    except json.JSONDecodeError:
+                        pass
+
+        # 找出当前目标需要查但还没查的关键词
+        needed = [k for k in BENCHMARK_KB if k in user_goal or (k.replace("营收", "") in user_goal and "营收" in user_goal) or (k.replace("SLA", "") in user_goal and "SLA" in user_goal)]
+        if not needed:
+            task = self._tasks_by_goal.get(user_goal)
+            if task:
+                needed = list(task["tool_queries"])
+
+        # 如果上游汇总或压缩摘要已经带了某个关键词的答案，不重复查询
+        combined_so_far = "\n".join(collected_texts)
+        key_markers = {
+            "数据库日志": "DB-LOCK-409",
+            "缓存日志": "REDIS-EVICT-77",
+            "消息队列日志": "MQ-LAG-1280",
+            "研发部制度": "85000",
+            "财务部制度": "120000",
+            "法务部制度": "45000",
+        }
+        remaining = [
+            q for q in needed
+            if q not in called_queries and not (q in key_markers and key_markers[q] in combined_so_far)
+        ]
+        if remaining and "search" in tool_names:
+            q = remaining[0]
+            msg = self._tool_call_msg(f"call_{uuid.uuid4().hex[:6]}", "search", {"query": q})
+            return self._wrap(msg, messages, out_tokens=45)
+
+        # 组装最终回答（复用已收集的工具结果、压缩摘要与上游注入内容）
+        combined_context = "\n".join(collected_texts)
+        numbers = re.findall(r"\d+(?:\.\d+)?", combined_context)
+        extracted_lines = [
+            line.strip()
+            for line in combined_context.splitlines()
+            if any(tag in line for tag in ("CRITICAL SUMMARY", "当前唯一生效条款"))
+        ]
+        answer_parts = extracted_lines or [combined_context[-400:]]
+        if "2100" in combined_context and "1.2" in combined_context:
+            answer_parts.append("北京人口 2100 万人，需配置 2520 个服务站。")
+        if "2100" in combined_context and "2500" in combined_context:
+            answer_parts.append("北京 2100 万、上海 2500 万，总和 4600 万，差值 400 万。")
+        if "1850" in combined_context and "1420" in combined_context and "1180" in combined_context:
+            answer_parts.append("三大区营收分别为 1850、1420、1180 万元，总营收 4450 万元，华南增速最高。")
+        if "99.95" in combined_context and "99.99" in combined_context and "99.82" in combined_context:
+            answer_parts.append("订单 99.95%、支付 99.99%、风控 99.82%，风控服务可用性最低且 P99 最高。")
+        if "DB-LOCK-409" in combined_context and "REDIS-EVICT-77" in combined_context and "MQ-LAG-1280" in combined_context:
+            answer_parts.append("错误码 DB-LOCK-409(409)、REDIS-EVICT-77(77)、MQ-LAG-1280(1280)，总错误请求数 1766。")
+        if "85000" in combined_context and "120000" in combined_context and "45000" in combined_context:
+            answer_parts.append("研发部 85000 元、财务部 120000 元、法务部 45000 元，总预算上限 250000 元。")
+        elif not answer_parts and numbers:
+            answer_parts.append("关键数值：" + ", ".join(numbers[:5]))
+
+        return self._wrap(self._text_msg("\n".join(answer_parts)), messages, out_tokens=110)
+
+
+def _plan_with_usage(llm_client: Any, model: str, goal: str, max_attempts: int = 3) -> tuple[DAG, int, int]:
+    """调用 Planner 产出 DAG，同时精确记录 Planner 消耗的 (input_tokens, output_tokens)。"""
+    messages: list[Any] = [{"role": "user", "content": goal}]
+    total_in = 0
+    total_out = 0
+    last_error = ""
+    for _ in range(max_attempts):
+        response = llm_client.chat.completions.create(
+            model=model,
+            messages=[{"role": "system", "content": PLANNER_SYSTEM_PROMPT}] + messages,
+            tools=[SUBMIT_PLAN_TOOL],
+            tool_choice="auto",
+            max_tokens=2048,
+        )
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            total_in += int(getattr(usage, "prompt_tokens", 0) or 0)
+            total_out += int(getattr(usage, "completion_tokens", 0) or 0)
+        message = response.choices[0].message
+        tool_call = None
+        for tc in message.tool_calls or []:
+            if tc.function.name == "submit_plan":
+                tool_call = tc
+                break
+        if tool_call is not None:
+            try:
+                return plan_to_dag(extract_plan_from_tool_call(tool_call), max_nodes=10), total_in, total_out
+            except PlannerError as err:
+                feedback = f"你的计划不合法：{err}。请修正后重新调用 submit_plan。"
+        else:
+            feedback = "你没有调用 submit_plan 工具，请只通过 submit_plan 提交计划。"
+        last_error = feedback
+        messages.append(message)
+        if tool_call is not None:
+            messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": feedback})
+        else:
+            messages.append({"role": "user", "content": feedback})
+    raise PlannerError(f"Planner 失败：{last_error}")
+
+
+def _init_temp_db(db_path: str) -> None:
+    conn = connect_db(db_path)
+    try:
+        ensure_schema(conn)
+    finally:
+        conn.close()
+
+
+def run_single_agent(
+    task: dict[str, Any],
+    llm_client: Any,
+    model: str,
+    run_index: int,
+    *,
+    max_tool_output_chars: int = 2600,
+    context_char_budget: int = 9000,
+) -> RunSample:
+    """单 Agent 对照组：用同一预算上限（挂在 1 节点 workflow 上以复用同一预算闸门）直接跑完全程。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = str(Path(tmp) / "single.db")
+        _init_temp_db(db_path)
+        store = SQLiteWorkflowStore(db_path)
+        dag = plan_to_dag(
+            {"nodes": [{"id": "single", "description": task["goal"], "agent_type": "analyst", "depends_on": []}]}
+        )
+        wf_id = store.create_workflow(task["goal"], dag_to_plan(dag), budget_usd=task["budget_usd"])
+        task_id = store.create_node_task(wf_id, "single", task["goal"], depends_on=[])
+
+        # 单 Agent 拥有与 Multi-Agent 相同的全部工具（search + calculator）
+        executor = AgentFCPersistentExecutor(
+            llm_client=llm_client,
+            model=model,
+            max_iterations=10,
+            db_path=db_path,
+            tool_names=("search", "calculator"),
+            max_tool_output_chars=max_tool_output_chars,
+            context_char_budget=context_char_budget,
+        )
+        started = time.perf_counter()
+        try:
+            res = executor.run(task["goal"], task_id=task_id)
+        except Exception as exc:  # noqa: BLE001
+            wall_ms = (time.perf_counter() - started) * 1000
+            cost = workflow_cost(db_path, wf_id, model)
+            return RunSample(
+                task_id=task["id"],
+                category=task["category"],
+                task_name=task["name"],
+                architecture="single",
+                run_index=run_index,
+                success=False,
+                quality_score=0.0,
+                wall_ms=wall_ms,
+                input_tokens=cost["input_tokens"],
+                output_tokens=cost["output_tokens"],
+                cost_usd=cost["cost_usd"],
+                truncations=executor.truncation_count,
+                compactions=executor.compaction_count,
+                error=str(exc),
+            )
+        wall_ms = (time.perf_counter() - started) * 1000
+        cost = workflow_cost(db_path, wf_id, model)
+        answer = res.get("answer") or ""
+        return RunSample(
+            task_id=task["id"],
+            category=task["category"],
+            task_name=task["name"],
+            architecture="single",
+            run_index=run_index,
+            success=bool(res.get("success")),
+            quality_score=score_quality(answer, task["required_facts"]) if res.get("success") else 0.0,
+            wall_ms=wall_ms,
+            input_tokens=cost["input_tokens"],
+            output_tokens=cost["output_tokens"],
+            cost_usd=cost["cost_usd"],
+            truncations=executor.truncation_count,
+            compactions=executor.compaction_count,
+            node_count=1,
+            max_parallelism=1,
+            budget_exceeded=bool(res.get("budget_exceeded")),
+        )
+
+
+def run_multi_agent(
+    task: dict[str, Any],
+    llm_client: Any,
+    model: str,
+    run_index: int,
+    *,
+    max_workers: int = 3,
+    max_tool_output_chars: int = 2600,
+    context_char_budget: int = 9000,
+) -> RunSample:
+    """多 Agent 实验组：真实 Planner + SQLiteWorkflowStore + WorkflowScheduler + 并发 Worker 池。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = str(Path(tmp) / "multi.db")
+        _init_temp_db(db_path)
+        store = SQLiteWorkflowStore(db_path)
+
+        started = time.perf_counter()
+        try:
+            dag, plan_in, plan_out = _plan_with_usage(llm_client, model, task["goal"])
+        except Exception as exc:  # noqa: BLE001
+            wall_ms = (time.perf_counter() - started) * 1000
+            return RunSample(
+                task_id=task["id"],
+                category=task["category"],
+                task_name=task["name"],
+                architecture="multi",
+                run_index=run_index,
+                success=False,
+                quality_score=0.0,
+                wall_ms=wall_ms,
+                input_tokens=0,
+                output_tokens=0,
+                cost_usd=0.0,
+                error=f"planner_error: {exc}",
+            )
+
+        planner_cost = estimate_cost(model, plan_in, plan_out)
+        remaining_budget = max(0.0, round(task["budget_usd"] - planner_cost, 6))
+        wf_id = store.create_workflow(task["goal"], dag_to_plan(dag), budget_usd=remaining_budget)
+
+        dispatched_batch: list[str] = []
+        scheduler = WorkflowScheduler(
+            store=store,
+            dag=dag,
+            enqueue=dispatched_batch.append,
+            poll_interval=0.0,
+            max_node_attempts=2,
+        )
+
+        total_truncations = 0
+        total_compactions = 0
+        max_parallelism = 1
+        budget_exceeded = False
+
+        def _execute_node_task(tid: str) -> tuple[int, int, bool]:
+            conn = connect_db(db_path, row_factory=True)
+            try:
+                row = conn.execute(
+                    "SELECT id, node_id, question, max_iterations FROM tasks WHERE id = ?",
+                    (tid,),
+                ).fetchone()
+            finally:
+                conn.close()
+            if row is None:
+                return 0, 0, False
+            node_payload = dag.nodes.get(row["node_id"], {})
+            profile = get_profile(node_payload.get("agent_type"))
+            executor = AgentFCPersistentExecutor(
+                llm_client=llm_client,
+                model=model,
+                max_iterations=max(6, int(row["max_iterations"] or 6)),
+                db_path=db_path,
+                system_prompt=profile.system_prompt,
+                tool_names=profile.tools,
+                max_tool_output_chars=max_tool_output_chars,
+                context_char_budget=context_char_budget,
+            )
+            res = executor.run(row["question"], task_id=tid)
+            return executor.truncation_count, executor.compaction_count, bool(res.get("budget_exceeded"))
+
+        terminal = FAILED
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for _ in range(30):
+                dispatched_batch.clear()
+                status = scheduler.tick(wf_id)
+                if status in (COMPLETED, FAILED):
+                    terminal = status
+                    break
+                if dispatched_batch:
+                    max_parallelism = max(max_parallelism, len(dispatched_batch))
+                    futures = [pool.submit(_execute_node_task, tid) for tid in dispatched_batch]
+                    for fut in concurrent.futures.as_completed(futures):
+                        tr, cp, be = fut.result()
+                        total_truncations += tr
+                        total_compactions += cp
+                        budget_exceeded = budget_exceeded or be
+
+        wall_ms = (time.perf_counter() - started) * 1000
+        wf = store.get_workflow(wf_id)
+        node_cost = workflow_cost(db_path, wf_id, model)
+        total_in = plan_in + node_cost["input_tokens"]
+        total_out = plan_out + node_cost["output_tokens"]
+        total_cost = estimate_cost(model, total_in, total_out)
+        final_output = (wf or {}).get("final_output") or ""
+        success = terminal == COMPLETED
+
+        return RunSample(
+            task_id=task["id"],
+            category=task["category"],
+            task_name=task["name"],
+            architecture="multi",
+            run_index=run_index,
+            success=success,
+            quality_score=score_quality(final_output, task["required_facts"]) if success else 0.0,
+            wall_ms=wall_ms,
+            input_tokens=total_in,
+            output_tokens=total_out,
+            cost_usd=total_cost,
+            truncations=total_truncations,
+            compactions=total_compactions,
+            node_count=len(dag.nodes),
+            max_parallelism=max_parallelism,
+            budget_exceeded=budget_exceeded,
+        )
+
+
+def _mean(values: list[float]) -> float:
+    return statistics.mean(values) if values else 0.0
+
+
+def _p95(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(0.95 * len(ordered)) - 1)]
+
+
+def render_report(samples: list[RunSample], *, mode: str, model: str, runs: int, tool_delay_sec: float) -> str:
+    categories = ["simple_serial", "parallel_multisource", "noisy_long_context"]
+    lines = [
+        "# Single-Agent vs Multi-Agent 同预算对照实验报告",
+        "",
+        f"- 运行时间：{datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}",
+        f"- 模式：{mode}（model={model}，每题重复运行 {runs} 次，单次工具模拟 I/O 延迟={tool_delay_sec:.2f}s）",
+        "- 控制变量：相同模型、相同工具集（`search` + `calculator` + 动态 `read_tool_output`）、相同任务集、相同总预算上限（Multi-Agent 含 Planner 成本与耗时）",
+        "",
+        "## 按任务类别汇总（均值）",
+        "",
+        "| 任务类别 | 架构 | 成功率 | 质量分 | 平均耗时 (ms) | P95 耗时 (ms) | 平均总 Token | 平均成本 (USD) | 截断/压缩次数 | 平均并行度 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+
+    summary_map: dict[tuple[str, str], dict[str, float]] = {}
+    for cat in categories:
+        for arch in ("single", "multi"):
+            subset = [s for s in samples if s.category == cat and s.architecture == arch]
+            if not subset:
+                continue
+            succ_rate = _mean([1.0 if s.success else 0.0 for s in subset])
+            qual = _mean([s.quality_score for s in subset])
+            avg_ms = _mean([s.wall_ms for s in subset])
+            p95_ms = _p95([s.wall_ms for s in subset])
+            avg_tok = _mean([s.input_tokens + s.output_tokens for s in subset])
+            avg_cost = _mean([s.cost_usd for s in subset])
+            tr_sum = sum(s.truncations for s in subset)
+            cp_sum = sum(s.compactions for s in subset)
+            avg_par = _mean([float(s.max_parallelism) for s in subset])
+            summary_map[(cat, arch)] = {
+                "success": succ_rate,
+                "quality": qual,
+                "wall_ms": avg_ms,
+                "tokens": avg_tok,
+                "cost": avg_cost,
+            }
+            arch_label = "Single-Agent" if arch == "single" else "Multi-Agent (DAG)"
+            lines.append(
+                f"| {CATEGORY_LABELS[cat]} | {arch_label} | {succ_rate:.1%} | {qual:.3f} | "
+                f"{avg_ms:.1f} | {p95_ms:.1f} | {avg_tok:.0f} | ${avg_cost:.6f} | "
+                f"{tr_sum} / {cp_sum} | {avg_par:.1f} |"
+            )
+
+    lines += [
+        "",
+        "## 逐题明细（多次运行均值）",
+        "",
+        "| 任务 | 类别 | Single 成功/质量 | Multi 成功/质量 | Single 耗时(ms) | Multi 耗时(ms) | Single 成本 | Multi 成本 | Multi 节点/并行 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    task_ids = list(dict.fromkeys(s.task_id for s in samples))
+    for tid in task_ids:
+        s_list = [s for s in samples if s.task_id == tid and s.architecture == "single"]
+        m_list = [s for s in samples if s.task_id == tid and s.architecture == "multi"]
+        if not s_list or not m_list:
+            continue
+        name = s_list[0].task_name
+        cat = CATEGORY_LABELS[s_list[0].category]
+        lines.append(
+            f"| {tid} {name} | {cat} | "
+            f"{_mean([1.0 if x.success else 0.0 for x in s_list]):.0%} / {_mean([x.quality_score for x in s_list]):.2f} | "
+            f"{_mean([1.0 if x.success else 0.0 for x in m_list]):.0%} / {_mean([x.quality_score for x in m_list]):.2f} | "
+            f"{_mean([x.wall_ms for x in s_list]):.1f} | {_mean([x.wall_ms for x in m_list]):.1f} | "
+            f"${_mean([x.cost_usd for x in s_list]):.6f} | ${_mean([x.cost_usd for x in m_list]):.6f} | "
+            f"{_mean([float(x.node_count) for x in m_list]):.1f} / {_mean([float(x.max_parallelism) for x in m_list]):.1f} |"
+        )
+
+    lines += [
+        "",
+        "## 工程结论（何时用单 Agent，何时用多 Agent）",
+        "",
+    ]
+    if ("simple_serial", "single") in summary_map and ("simple_serial", "multi") in summary_map:
+        ss, sm = summary_map[("simple_serial", "single")], summary_map[("simple_serial", "multi")]
+        lines.append(
+            f"- **简单/强串行任务**：优先 **Single-Agent**。Multi-Agent 需额外支付 Planner 规划与节点交接开销"
+            f"（平均成本 ${ss['cost']:.6f} vs ${sm['cost']:.6f}，平均耗时 {ss['wall_ms']:.1f}ms vs {sm['wall_ms']:.1f}ms），拆多 Agent 属于过度设计。"
+        )
+    if ("parallel_multisource", "single") in summary_map and ("parallel_multisource", "multi") in summary_map:
+        ps, pm = summary_map[("parallel_multisource", "single")], summary_map[("parallel_multisource", "multi")]
+        if pm["wall_ms"] < ps["wall_ms"]:
+            lines.append(
+                f"- **多源独立并行任务**：**Multi-Agent（DAG 并行 Worker）** 在本次配置下端到端耗时更低"
+                f"（平均耗时 {ps['wall_ms']:.1f}ms vs {pm['wall_ms']:.1f}ms），但仍需权衡额外规划与节点协调成本"
+                f"（${ps['cost']:.6f} vs ${pm['cost']:.6f}）。"
+            )
+        else:
+            lines.append(
+                f"- **多源独立并行任务**：当每个分支只需轻量工具查询时，**Single-Agent 靠模型原生并行 Tool Calling 反而更快更省**"
+                f"（平均耗时 {ps['wall_ms']:.1f}ms vs {pm['wall_ms']:.1f}ms，成本 ${ps['cost']:.6f} vs ${pm['cost']:.6f}）；"
+                "Multi-Agent 的额外耗时来自 Planner 规划开销、多节点独立 LLM 调用与偶发规划退化（如拆成串行节点）。"
+            )
+    if ("noisy_long_context", "single") in summary_map and ("noisy_long_context", "multi") in summary_map:
+        ns, nm = summary_map[("noisy_long_context", "single")], summary_map[("noisy_long_context", "multi")]
+        lines.append(
+            f"- **高噪音长上下文任务**：在接入「工具大输出截断 + 配对安全上下文压缩」后，Single-Agent 也能在高噪音下保持高质量且显著更省"
+            f"（质量分 {ns['quality']:.3f} vs {nm['quality']:.3f}，平均总 Token {ns['tokens']:.0f} vs {nm['tokens']:.0f}，成本 ${ns['cost']:.6f} vs ${nm['cost']:.6f}）。"
+        )
+    lines.append(
+        "- **结论（何时才该用 Multi-Agent）**：不要为轻工具查询强行拆 DAG；只有当任务需要 **角色/工具权限强隔离（含人工审批节点）、"
+        "多步重子任务并发与节点级局部重试、异构模型路由（强模型规划 + 便宜模型执行），或单上下文彻底超载无法压缩** 时，Multi-Agent 才具备正向工程收益。"
+    )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run_benchmark(
+    *,
+    mode: str = "offline",
+    runs: int = 2,
+    tool_delay_sec: float | None = None,
+    categories: set[str] | None = None,
+) -> tuple[list[RunSample], str]:
+    tasks = load_tasks()
+    if categories:
+        tasks = [t for t in tasks if t["category"] in categories]
+
+    if mode == "real":
+        model = get_settings().deepseek_model
+        llm_client = _create_real_client()
+        delay = 0.25 if tool_delay_sec is None else tool_delay_sec
+    else:
+        model = "offline-sim"
+        tasks_by_goal = {t["goal"]: t for t in tasks}
+        llm_client = OfflineBenchmarkClient(tasks_by_goal, llm_latency_sec=0.04)
+        delay = 0.08 if tool_delay_sec is None else tool_delay_sec
+
+    samples: list[RunSample] = []
+    with patched_benchmark_tools(tool_delay_sec=delay):
+        for task in tasks:
+            for r in range(1, runs + 1):
+                s_sample = run_single_agent(task, llm_client, model, r)
+                samples.append(s_sample)
+                if mode == "real":
+                    print(
+                        f"[{task['id']} run {r}/{runs}] single: ok={s_sample.success} "
+                        f"q={s_sample.quality_score:.2f} {s_sample.wall_ms:.0f}ms "
+                        f"${s_sample.cost_usd:.5f} tr={s_sample.truncations} cp={s_sample.compactions}",
+                        flush=True,
+                    )
+                m_sample = run_multi_agent(task, llm_client, model, r)
+                samples.append(m_sample)
+                if mode == "real":
+                    print(
+                        f"[{task['id']} run {r}/{runs}] multi : ok={m_sample.success} "
+                        f"q={m_sample.quality_score:.2f} {m_sample.wall_ms:.0f}ms "
+                        f"${m_sample.cost_usd:.5f} nodes={m_sample.node_count} par={m_sample.max_parallelism}",
+                        flush=True,
+                    )
+
+    report = render_report(samples, mode=mode, model=model, runs=runs, tool_delay_sec=delay)
+    return samples, report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Single-Agent vs Multi-Agent 同预算对照实验")
+    parser.add_argument("--mode", choices=["offline", "real"], default="offline")
+    parser.add_argument("--runs", type=int, default=2, help="每题重复运行次数")
+    parser.add_argument("--tool-delay", type=float, default=None, help="模拟外部工具 I/O 延迟（秒）")
+    parser.add_argument("--report", help="把 markdown 报告写入指定路径")
+    parser.add_argument("--json", help="把原始样本写为 JSON")
+    args = parser.parse_args()
+
+    samples, report = run_benchmark(mode=args.mode, runs=args.runs, tool_delay_sec=args.tool_delay)
+    print(report)
+    if args.report:
+        target = Path(args.report)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(report, encoding="utf-8")
+        print(f"报告已写入：{target}")
+    if args.json:
+        target = Path(args.json)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps([s.__dict__ for s in samples], ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

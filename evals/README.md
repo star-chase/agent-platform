@@ -59,3 +59,14 @@ python -m evals.run_evals --json evals/result.json
 
 `.github/workflows/ci.yml` 在每次 push / PR 跑：`python -m pytest -q` + `python -m evals.run_evals --check`，
 并把 `evals/report.md` 作为 artifact 上传。
+
+## Single-Agent vs Multi-Agent 同预算对照实验
+
+除离线平台语义评测外，新增同模型、同工具、同总预算上限的架构对照脚本（[`compare_single_vs_multi.py`](compare_single_vs_multi.py) + [`compare_tasks.jsonl`](compare_tasks.jsonl)），覆盖简单串行、多源并行、高噪音长上下文 3 类任务：
+
+```bash
+python -m evals.compare_single_vs_multi --mode offline --runs 1                 # CI 离线回归
+python -m evals.compare_single_vs_multi --mode real --runs 2 --report evals/compare-report.md
+```
+
+真实 `deepseek-chat` 实测结果与“何时用单 Agent、何时才该用多 Agent”的工程结论见 [`evals/compare-report.md`](compare-report.md)。
