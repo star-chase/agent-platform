@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.12%2B-3776ab)](requirements.txt)
-[![Tests](https://img.shields.io/badge/tests-288%20passed-2ea043)](tests)
+[![Tests](https://img.shields.io/badge/tests-289%20passed-2ea043)](tests)
 [![Evals](https://img.shields.io/badge/evals-24%20scenarios-7c3aed)](evals)
 
 ---
@@ -86,7 +86,7 @@ curl -X POST localhost:8000/workflows -H 'Content-Type: application/json' \
   -d '{"goal":"分别查一下北京和上海的人口，写一段对比总结","budget_usd":0.05}'
 ```
 
-测试：`python -m pytest tests/ -q` → **288 passed**（不需要网络、不需要数据库、不需要 Redis）。
+测试：`python -m pytest tests/ -q` → **289 passed**（不需要网络、不需要数据库、不需要 Redis）。
 
 场景评测：`python -m evals.run_evals --check` → **24/24 场景通过**（同样离线可跑，覆盖计划校验 / 调度终态 / 治理 / 成本四类场景，报告见 `evals/report.md`）；Single-Agent vs Multi-Agent 同预算对照实验见 `evals/compare-report.md`；上下文截断回读与配对安全压缩见 `app/context_compaction.py` 与 `docs/harness-dsh.md`。
 
@@ -219,7 +219,7 @@ SSE 天然匹配这个形状 —— 纯 HTTP、自动重连、能过代理。
 
 预算挂在整条 workflow 上（`workflows.budget_usd`）。`run()` 和 `resume()` 在每次 LLM 调用之前都走 `app/cost.py` 的 `check_budget`。
 
-比较的是**已经写进 `steps` 的花费**，正在发出的这一次调用还不在账上。所以阈值收在名义预算的 90%（`BUDGET_GATE_RATIO = 0.9`）：
+比较的是**已经落库的花费**（含 Planner 规划阶段记在 `workflows.planner_*_tokens` 的开销，以及执行阶段写进 `steps` 的开销），正在发出的这一次调用还不在账上。所以阈值收在名义预算的 90%（`BUDGET_GATE_RATIO = 0.9`）：
 
 ```text
 gate_usd = round(budget_usd * 0.9, 6)
@@ -228,9 +228,9 @@ exceeded = spent_usd >= gate_usd
 
 正好走到闸门也算超。超了就把该 task 写成 `BUDGET_EXCEEDED`，调度器放进 `fatal`，整条 workflow 判 `FAILED`，不走节点重试。
 
-`GET /workflows/{id}/cost` 里的 `budget_usd` 仍是用户填的那个数。`remaining_usd` 是名义预算减去已花，花到 90% 时它还可以是正数，所以闸门同时返回 `gate_usd`。
+`GET /workflows/{id}/cost` 里的 `budget_usd` 仍是用户填的那个数，同时拆出 `planner_cost_usd` 与 `execution_cost_usd`。`remaining_usd` 是名义预算减去已花，花到 90% 时它还可以是正数，所以闸门同时返回 `gate_usd`。
 
-留 10% 只是余量，不是预测下一次要花多少。已花还在闸门之下时，这一笔仍会发出去，返回后账上可以超过名义预算。按历史单次花费做预估没有做。Planner 那次规划调用不进 `steps`，闸门也看不见。
+留 10% 只是余量，不是预测下一次要花多少。已花还在闸门之下时，这一笔仍会发出去，返回后账上可以超过名义预算。按历史单次花费做预估没有做。Planner 规划阶段（含重试）在建 workflow 行时即落账并进入 `workflow_cost()`，执行节点发首笔 LLM 调用前就会受 90% 闸门约束。
 
 ---
 
@@ -330,7 +330,7 @@ python -m app.mcp.server                # stdio 服务
 **业务 SQL 一行都不用改**，差异全部收在 `app/db.py` 里。
 `DATABASE_URL` 设了就用 PG，否则用 SQLite 文件。
 
-**为什么保留 SQLite**：276 项测试跑在临时 SQLite 上只要 1 秒、零外部依赖。
+**为什么保留 SQLite**：289 项测试跑在临时 SQLite 上只要几秒、零外部依赖。
 "能换库"不等于"必须换库" —— 测试用 SQLite、生产用 PG 是最划算的组合。
 
 ---
@@ -371,7 +371,7 @@ python -m app.mcp.server                # stdio 服务
 
 ## 9. 已知限制
 
-- **Planner 那次 LLM 调用没有记账**（它不在 `steps` 表里）→ 成本报表只覆盖执行阶段，预算闸门也看不见它。
+- **规划失败与压缩摘要暂未独立建账本**：成功建行的 Planner 规划（含重试）已写入 `workflows.planner_*_tokens` 并纳入 `/cost`、`/trace` 与 90% 预算闸门；但规划彻底失败抛 422（未建 workflow 行）及 Context Compaction 摘要调用的零星 token 尚未拆出独立计费流水表。
 - **预算闸门挡的是下一笔，挡不住正在发出的这一笔**。阈值是预算的 90%（见 4.6）；已花还低于闸门时，单次调用仍可能把账打过名义预算。没有按历史单次花费做预估。
 - **`TEXT` 列尚未升级为 `TIMESTAMPTZ` / `JSONB`** —— 迁移先做到"两个方言都能跑"，
   类型升级是第二步（改动面在读写边界）。
