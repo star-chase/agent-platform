@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.12%2B-3776ab)](requirements.txt)
-[![Tests](https://img.shields.io/badge/tests-289%20passed-2ea043)](tests)
+[![Tests](https://img.shields.io/badge/tests-300%20passed-2ea043)](tests)
 [![Evals](https://img.shields.io/badge/evals-24%20scenarios-7c3aed)](evals)
 
 ---
@@ -86,18 +86,18 @@ curl -X POST localhost:8000/workflows -H 'Content-Type: application/json' \
   -d '{"goal":"分别查一下北京和上海的人口，写一段对比总结","budget_usd":0.05}'
 ```
 
-测试：`python -m pytest tests/ -q` → **289 passed**（不需要网络、不需要数据库、不需要 Redis）。
+测试：`python -m pytest tests/ -q` → **300 passed**（不需要网络、不需要数据库、不需要 Redis）。
 
-场景评测：`python -m evals.run_evals --check` → **24/24 场景通过**（同样离线可跑，覆盖计划校验 / 调度终态 / 治理 / 成本四类场景，报告见 `evals/report.md`）；Single-Agent vs Multi-Agent 同预算对照实验见 `evals/compare-report.md`；上下文截断回读与配对安全压缩见 `app/context_compaction.py` 与 `docs/harness-dsh.md`。
+场景评测：`python -m evals.run_evals --check` → **24/24 场景通过**（同样离线可跑，覆盖计划校验 / 调度终态 / 治理 / 成本四类场景，报告见 `evals/report.md`）；Single-Agent vs Multi-Agent 同预算对照实验见 `evals/compare-report.md`；上下文截断回读、KV-Cache 前缀保护与配对安全压缩见 `app/context_compaction.py` 与 `docs/harness-dsh.md`。
 
 ### 前端可视化工作台（React 19 + TypeScript + React Flow）
 
-源码位于 `frontend/`，构建产物输出至 `web/` 由 FastAPI 同源托管在 `/`（免 CORS，Docker 一键打包）：
+源码位于 `frontend/`，`Dockerfile` 采用 `node:22-slim → python:3.14-slim` **真双阶段构建**自动编译输出至 `web/`，由 FastAPI 同源托管在 `/`（免 CORS，杜绝容器打包旧产物）：
 
 - **DAG 实时拓扑视图**（React Flow）：按依赖自动分层展示节点角色、重试次数、关键路径高亮与实时状态流转；点击节点展开右侧步骤抽屉（工具入参/出参、截断回读标记、协作取消任务）；
-- **SSE 健壮订阅**：对接后端「先订阅再吐快照」事件流，支持指数退避自动重连与终态自动关闭；
+- **SSE 健壮订阅**：显式 `addEventListener` 订阅全部具名事件（对接后端原生 `redis.asyncio` 「先订阅再吐快照」事件流），支持指数退避自动重连、150ms 突发事件刷新防抖合并与终态自动关闭；
 - **HITL 审批队列**：实时展示待审批节点，支持填写审批意见并批准/拒绝驱动 DAG 继续或终止；
-- **Trace 瀑布流 & 90% 预算闸门**：可视化 `duration_ms` vs `llm_ms` 耗时拆解、关键路径链与 90% 预算进度条。
+- **Trace 瀑布流 & 90% 预算闸门**：可视化 `duration_ms` vs `llm_ms` 耗时拆解、关键路径链、**Prefix KV-Cache 命中率与节省额**、**规划/执行/压缩三段成本拆解**与 90% 预算进度条。
 
 ```bash
 cd frontend
@@ -114,9 +114,9 @@ pnpm build     # 类型检查 + 编译输出到 ../web/
 
 | 进程 | 职责 | 为什么单独一个进程 |
 |---|---|---|
-| **API**（`app/main.py`） | 收目标、调 Planner 规划、落库，**不跑长循环** | 长循环会占满请求处理资源（同步 LLM 调用几分钟） |
-| **Orchestrator**（`app/orchestrator.py`） | 轮询 RUNNING 的 workflow，按 DAG 派发节点 | 需要"全局视角"，且**只能有一个实例**（否则重复派发） |
-| **Worker**（`app/worker.py`） | 从队列取单个 task 执行 | **无状态、可任意横向扩展**（`--scale worker=3`） |
+| **API**（`app/main.py`） | 收目标、调 Planner 规划、落库、推送原生异步 SSE，**不跑长循环** | 长循环会占满请求处理资源；SSE 走 `redis.asyncio` 零线程池占用 |
+| **Orchestrator**（`app/orchestrator.py`） | 事件驱动唤醒（有界兜底轮询）推进 DAG、Lease/孤儿回收 | 需要"全局视角"，内置 **Redis `SET NX + Lua` 选主锁**支持多副本 Active-Standby 热备 |
+| **Worker**（`app/worker.py`） | 原子 CAS 抢占 task、后台 Lease 心跳续约、同轮并发工具执行 | **无状态、可任意横向扩展**（`--scale worker=3`） |
 
 ### 状态机
 
@@ -179,7 +179,7 @@ scripts/demo/              生成素材的脚本：capture_cost_trace / loadtest
 | 循环 | `for iteration in range(max_iterations)` | 图上的节点 + 边 |
 | 状态 | `steps` 表（每步一行） | checkpoint |
 | 恢复 | `resume()` 从 `steps` 重建 messages | 从 checkpoint 恢复 |
-| 代价 | 消息配对、单轮多个 tool_call（顺序执行）等协议细节要自己扛 | 框架兜底 |
+| 代价 | 消息配对、单轮多个 tool_call（已升级同轮 `ThreadPoolExecutor` 并发执行 + `contextvars` 透传）、畸形 JSON fail-soft 容错、KV-Cache 静态工具前缀等细节要自己扛 | 框架兜底 |
 
 **结论**：概念是一一对应的。手写一遍之后再看框架，能看出它在替你做什么、
 以及它在哪些地方替你做了你不想被替的决定（比如"历史怎么存"）。
@@ -197,14 +197,16 @@ scripts/demo/              生成素材的脚本：capture_cost_trace / loadtest
 SSE 天然匹配这个形状 —— 纯 HTTP、自动重连、能过代理。
 而且断线重连的语义很清晰：**先订阅、再取快照**，中间的增量由 Redis Pub/Sub 补齐
 （先取快照再订阅会丢掉两者之间的窗口，这个 gap 是真实踩出来的）。
+服务端已升级为原生 **`redis.asyncio` 异步订阅**（`await pubsub.get_message`，不再占用 FastAPI 线程池，消除高并发 SSE 线程耗尽瓶颈），前端通过 `EventSource.addEventListener` 显式监听全部具名事件。
 
-### 4.4 幂等怎么保证
+### 4.4 幂等与故障恢复怎么保证
 
 | 层 | 手段 |
 |---|---|
 | 数据层 | `UNIQUE (task_id, iteration)` —— 重复写同一步直接失败，不会产生两条 |
-| 消费层 | worker 取到消息后**先查状态**，不是 PENDING 就不跑（不是"消息来了就跑"） |
-| 调度层 | "最新一次尝试说了算"（按 `rowid`/`seq` 排序）—— 重试成功过的节点不会被旧的 FAILED 行拖死 |
+| 消费层 | Worker 入口执行**单语句原子 CAS 抢占**（`UPDATE tasks SET status='RUNNING', lease_owner=..., lease_expires_at=... WHERE id=? AND status='PENDING'`，校验 `rowcount == 1`），消除并发/重投 TOCTOU 竞态 |
+| 租约层 | Worker 后台线程每 `TTL/3` 心跳续约；死节点在租约过期后秒级回收，活跃长任务绝不误杀 |
+| 调度层 | "最新一次尝试说了算"（按 `rowid`/`seq` 排序）+ Redis `SET NX + Lua` Active-Standby 选主防多副本重复派发 |
 
 ### 4.5 节点级重试为什么这么难写对
 
@@ -219,7 +221,7 @@ SSE 天然匹配这个形状 —— 纯 HTTP、自动重连、能过代理。
 
 预算挂在整条 workflow 上（`workflows.budget_usd`）。`run()` 和 `resume()` 在每次 LLM 调用之前都走 `app/cost.py` 的 `check_budget`。
 
-比较的是**已经落库的花费**（含 Planner 规划阶段记在 `workflows.planner_*_tokens` 的开销，以及执行阶段写进 `steps` 的开销），正在发出的这一次调用还不在账上。所以阈值收在名义预算的 90%（`BUDGET_GATE_RATIO = 0.9`）：
+比较的是**已经落库的花费**（含 Planner 规划阶段 `workflows.planner_*_tokens`、执行阶段 `steps` 与上下文压缩摘要 `tasks.compaction_*_tokens`，并计入 DeepSeek/OpenAI Prefix KV-Cache 命中折扣），正在发出的这一次调用还不在账上。所以阈值收在名义预算的 90%（`BUDGET_GATE_RATIO = 0.9`）：
 
 ```text
 gate_usd = round(budget_usd * 0.9, 6)
@@ -228,9 +230,9 @@ exceeded = spent_usd >= gate_usd
 
 正好走到闸门也算超。超了就把该 task 写成 `BUDGET_EXCEEDED`，调度器放进 `fatal`，整条 workflow 判 `FAILED`，不走节点重试。
 
-`GET /workflows/{id}/cost` 里的 `budget_usd` 仍是用户填的那个数，同时拆出 `planner_cost_usd` 与 `execution_cost_usd`。`remaining_usd` 是名义预算减去已花，花到 90% 时它还可以是正数，所以闸门同时返回 `gate_usd`。
+`GET /workflows/{id}/cost` 里的 `budget_usd` 仍是用户填的那个数，同时拆出 `planner_cost_usd`、`execution_cost_usd`、`compaction_cost_usd` 与 `cached_input_tokens` / `cache_hit_rate` / `cache_saved_usd`。`remaining_usd` 是名义预算减去已花，花到 90% 时它还可以是正数，所以闸门同时返回 `gate_usd`。
 
-留 10% 只是余量，不是预测下一次要花多少。已花还在闸门之下时，这一笔仍会发出去，返回后账上可以超过名义预算。按历史单次花费做预估没有做。Planner 规划阶段（含重试）在建 workflow 行时即落账并进入 `workflow_cost()`，执行节点发首笔 LLM 调用前就会受 90% 闸门约束。
+留 10% 只是余量，不是预测下一次要花多少。已花还在闸门之下时，这一笔仍会发出去，返回后账上可以超过名义预算。按历史单次花费做预估没有做。Planner 规划阶段（含重试）与 Compaction 摘要调用均已落账并进入 `workflow_cost()`，且 `/cost` 与 `/trace` 统一总价口径消除 6 位小数尾差。
 
 ---
 
@@ -330,7 +332,7 @@ python -m app.mcp.server                # stdio 服务
 **业务 SQL 一行都不用改**，差异全部收在 `app/db.py` 里。
 `DATABASE_URL` 设了就用 PG，否则用 SQLite 文件。
 
-**为什么保留 SQLite**：289 项测试跑在临时 SQLite 上只要几秒、零外部依赖。
+**为什么保留 SQLite**：300 项测试跑在临时 SQLite 上只要几秒、零外部依赖；PostgreSQL 侧支持可选 `psycopg_pool` 连接池复用。
 "能换库"不等于"必须换库" —— 测试用 SQLite、生产用 PG 是最划算的组合。
 
 ---
@@ -339,7 +341,10 @@ python -m app.mcp.server                # stdio 服务
 
 | 坑 | 症状 | 教训 |
 |---|---|---|
-| 单轮多个 tool_call | 一次响应返回 2-6 个 tool_call，若每条单独写 step，第 2 条会撞 UNIQUE → worker 崩（工具本身是顺序执行的） | 假对象只造 1 个 tool_call，测试覆盖不到 |
+| 单轮多个 tool_call | 一次响应返回 2-6 个 tool_call，若每条单独写 step 会撞 UNIQUE；若审批请求在下标 ≥1 或参数 JSON 畸形会漏审/崩任务 | 已升级全位置 fail-closed 审批拦截、畸形 JSON fail-soft 自纠与同轮并发工具执行 |
+| 具名 SSE 被 `onmessage` 静默丢弃 | 后端发 `event: workflow_state/node_finished`，前端只绑 `es.onmessage` 导致实时事件全丢 | W3C 规范下具名 SSE 必须逐一 `addEventListener`，并补构建产物契约测试 |
+| 中途动态挂工具击穿 KV-Cache | 截断后才往 `tools` 追加 `read_tool_output`，在上下文最肥一轮击穿前缀缓存 | 对标 Manus/Anthropic 改为第 0 轮静态挂载，并统计 `cached_input_tokens` 命中率 |
+| 非原子抢占竞态（TOCTOU） | 先 `SELECT` 判 `PENDING` 再 `UPDATE`，孤儿重投或多 Worker 并发可重复执行 | Worker 改为单语句 CAS 抢占（`WHERE status='PENDING'` 判 `rowcount == 1`）+ Lease 心跳 |
 | 加列漏读路径 | 加 `budget_usd` 列后端点 KeyError 500 | 加列只是第一步，**所有读路径**都要跟上 |
 | 加状态漏快照 | 新状态没进某个白名单 → 合法状态没人处理 | 加状态要 grep 所有 `WHERE status IN (...)` |
 | **配置散落** | API 写一个库、worker 读另一个库 → 任务提交 202 后永不执行、零报错 | 配置收成一处（`app/config.py`） |
@@ -357,11 +362,12 @@ python -m app.mcp.server                # stdio 服务
 | `DEEPSEEK_API_KEY` | — | 必填 |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com/v1` | |
 | `DEEPSEEK_MODEL` | `deepseek-v4-flash` | |
-| `DATABASE_URL` | — | 设了就用 PostgreSQL |
+| `DATABASE_URL` | — | 设了就用 PostgreSQL（优先复用 `psycopg_pool`） |
 | `DATABASE_PATH` | `agent.db` | 未设 `DATABASE_URL` 时的 SQLite 文件 |
 | `REDIS_URL` | `redis://localhost:6379/0` | |
-| `ORCHESTRATOR_POLL_INTERVAL` | `2` | 编排轮询间隔（秒） |
-| `STALE_TASK_MINUTES` | `15` | 卡死任务回收阈值（RUNNING 超过它就标记 FAILED，交给节点级重试） |
+| `ORCHESTRATOR_POLL_INTERVAL` | `2` | 编排事件唤醒的有界兜底轮询间隔（秒） |
+| `TASK_LEASE_SECONDS` | `60` | Worker 任务 Lease 租约时长（秒），后台每 `TTL/3` 心跳续约，过期即回收 |
+| `STALE_TASK_MINUTES` | `15` | 无租约旧记录的兜底卡死回收阈值（分钟） |
 | `ORPHAN_TASK_RECOVERY_SECONDS` | `0`（关闭） | 队列消息丢失后，超过这个秒数仍 `PENDING` 的任务会被补偿重投；补偿后推进 `updated_at`，避免每个 tick 重复投递 |
 | `LOG_PATH` | 空（只写 stdout） | 设了同时写文件 |
 
