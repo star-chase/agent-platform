@@ -16,9 +16,9 @@ from app.db import connect
 # 真实价格必须去厂商价目页核对后再填 —— 这里的数值只用于演示计算逻辑，
 # 不要拿去算真实账单。改这里不需要动任何业务代码。
 MODEL_PRICES: dict[str, dict[str, float]] = {
-    "deepseek-v4-flash": {"input": 0.27, "output": 1.10},
+    "deepseek-v4-flash": {"input": 0.27, "cached_input": 0.027, "output": 1.10},
 }
-DEFAULT_PRICE = {"input": 0.27, "output": 1.10}
+DEFAULT_PRICE = {"input": 0.27, "cached_input": 0.027, "output": 1.10}
 
 TOKENS_PER_UNIT = 1_000_000
 
@@ -29,16 +29,37 @@ TOKENS_PER_UNIT = 1_000_000
 BUDGET_GATE_RATIO = 0.9
 
 
-def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
+def _cached_input_unit_price(price: dict[str, float]) -> float:
+    return price.get("cached_input", round(price["input"] * 0.1, 6))
+
+
+def estimate_cost(
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cached_input_tokens: int = 0,
+) -> float:
     """按模型单价估算一次（或一批）调用的成本，单位美元。
 
-    注意 input 和 output 的单价是分开的，而且通常差好几倍 ——
-    这也是"每轮都要重发历史"（input 膨胀）为什么那么贵的原因。
+    支持厂商 Prefix KV-Cache 命中折扣（cached_input_tokens 按 cached_input 单价计费，
+    其余 uncached input 按常规 input 单价计费）。
     """
     price = MODEL_PRICES.get(model, DEFAULT_PRICE)
-    cost = (input_tokens / TOKENS_PER_UNIT) * price["input"]
-    cost += (output_tokens / TOKENS_PER_UNIT) * price["output"]
+    clamped_cached = max(0, min(int(cached_input_tokens or 0), int(input_tokens or 0)))
+    uncached_input = max(0, int(input_tokens or 0) - clamped_cached)
+    cost = (uncached_input / TOKENS_PER_UNIT) * price["input"]
+    cost += (clamped_cached / TOKENS_PER_UNIT) * _cached_input_unit_price(price)
+    cost += (int(output_tokens or 0) / TOKENS_PER_UNIT) * price["output"]
     return round(cost, 6)
+
+
+def estimate_cache_savings(model: str, cached_input_tokens: int) -> float:
+    """估算 Prefix KV-Cache 命中带来的美元节省额。"""
+    if not cached_input_tokens or cached_input_tokens <= 0:
+        return 0.0
+    price = MODEL_PRICES.get(model, DEFAULT_PRICE)
+    diff = max(0.0, price["input"] - _cached_input_unit_price(price))
+    return round((cached_input_tokens / TOKENS_PER_UNIT) * diff, 6)
 
 
 def check_budget(spent_usd: float, budget_usd: float | None) -> dict[str, Any]:
@@ -119,60 +140,99 @@ def task_budget_status(db_path: str | None, task_id: str, model: str) -> dict[st
 
 
 def task_cost(db_path: str | None, task_id: str, model: str) -> dict[str, Any]:
-    """汇总一个任务的 token 与成本。
-
-    返回：{"input_tokens": ..., "output_tokens": ..., "cost_usd": ...}
-
-    注意 COALESCE：老数据的 token 列是 NULL，不加它 SUM 会返回 NULL，
-    前端拿到的就不是数字而是 null。
-    """
+    """汇总一个任务的 token 与成本（含步骤执行 + 上下文压缩摘要 + KV-Cache 命中统计）。"""
     conn = connect(db_path)
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT 
-            COALESCE(SUM(input_tokens), 0) AS total_input_tokens,
-            COALESCE(SUM(output_tokens), 0) AS total_output_tokens
-        FROM steps
-        WHERE task_id = ?
-        """,
-        (task_id,)
-    )
-    result = cursor.fetchone()
-    total_input_tokens = result[0]
-    total_output_tokens = result[1]
-    cost = estimate_cost(model, total_input_tokens, total_output_tokens)
+    try:
+        step_row = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(input_tokens), 0) AS total_input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS total_output_tokens,
+                COALESCE(SUM(cached_input_tokens), 0) AS total_cached_tokens
+            FROM steps
+            WHERE task_id = ?
+            """,
+            (task_id,),
+        ).fetchone()
+        task_row = conn.execute(
+            """
+            SELECT
+                COALESCE(compaction_input_tokens, 0),
+                COALESCE(compaction_output_tokens, 0),
+                COALESCE(compaction_cached_tokens, 0)
+            FROM tasks
+            WHERE id = ?
+            """,
+            (task_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+    step_in = int(step_row[0] or 0) if step_row else 0
+    step_out = int(step_row[1] or 0) if step_row else 0
+    step_cached = int(step_row[2] or 0) if step_row else 0
+
+    comp_in = int(task_row[0] or 0) if task_row else 0
+    comp_out = int(task_row[1] or 0) if task_row else 0
+    comp_cached = int(task_row[2] or 0) if task_row else 0
+
+    total_in = step_in + comp_in
+    total_out = step_out + comp_out
+    total_cached = step_cached + comp_cached
+    cost = estimate_cost(model, total_in, total_out, cached_input_tokens=total_cached)
+    cache_hit_rate = round(total_cached / total_in, 4) if total_in > 0 else 0.0
 
     return {
-        "input_tokens": total_input_tokens,
-        "output_tokens": total_output_tokens,
-        "cost_usd": cost
+        "input_tokens": total_in,
+        "output_tokens": total_out,
+        "cached_input_tokens": total_cached,
+        "cache_hit_rate": cache_hit_rate,
+        "cache_saved_usd": estimate_cache_savings(model, total_cached),
+        "compaction_input_tokens": comp_in,
+        "compaction_output_tokens": comp_out,
+        "compaction_cost_usd": estimate_cost(model, comp_in, comp_out, cached_input_tokens=comp_cached),
+        "cost_usd": cost,
     }
 
 
 def workflow_cost(db_path: str | None, workflow_id: str, model: str) -> dict[str, Any]:
-    """汇总一个 workflow 的全部 token 与成本（规划阶段 Planner + 执行阶段所有子任务）。
+    """汇总一个 workflow 的全部 token 与成本（Planner 规划 + 子任务执行 + Compaction 压缩 + KV-Cache）。
 
     返回总计（`input_tokens` / `output_tokens` / `cost_usd`，90% 预算闸门直接读它）
-    以及规划与执行两段的拆解明细。
+    以及规划、执行、压缩与 KV-Cache 命中的拆解明细。
     """
     conn = connect(db_path)
     try:
-        cursor = conn.cursor()
-        cursor.execute(
+        exec_row = conn.execute(
             """
-            SELECT 
+            SELECT
                 COALESCE(SUM(s.input_tokens), 0) AS total_input_tokens,
-                COALESCE(SUM(s.output_tokens), 0) AS total_output_tokens
+                COALESCE(SUM(s.output_tokens), 0) AS total_output_tokens,
+                COALESCE(SUM(s.cached_input_tokens), 0) AS total_cached_tokens
             FROM steps s
             JOIN tasks t ON s.task_id = t.id
             WHERE t.workflow_id = ?
             """,
-            (workflow_id,)
-        )
-        exec_row = cursor.fetchone()
+            (workflow_id,),
+        ).fetchone()
         exec_input_tokens = int(exec_row[0] or 0) if exec_row else 0
         exec_output_tokens = int(exec_row[1] or 0) if exec_row else 0
+        exec_cached_tokens = int(exec_row[2] or 0) if exec_row else 0
+
+        comp_row = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(compaction_input_tokens), 0),
+                COALESCE(SUM(compaction_output_tokens), 0),
+                COALESCE(SUM(compaction_cached_tokens), 0)
+            FROM tasks
+            WHERE workflow_id = ?
+            """,
+            (workflow_id,),
+        ).fetchone()
+        comp_input_tokens = int(comp_row[0] or 0) if comp_row else 0
+        comp_output_tokens = int(comp_row[1] or 0) if comp_row else 0
+        comp_cached_tokens = int(comp_row[2] or 0) if comp_row else 0
 
         wf_row = conn.execute(
             "SELECT COALESCE(planner_input_tokens, 0), COALESCE(planner_output_tokens, 0) "
@@ -184,15 +244,27 @@ def workflow_cost(db_path: str | None, workflow_id: str, model: str) -> dict[str
     finally:
         conn.close()
 
-    total_input_tokens = exec_input_tokens + planner_input_tokens
-    total_output_tokens = exec_output_tokens + planner_output_tokens
+    total_input_tokens = exec_input_tokens + comp_input_tokens + planner_input_tokens
+    total_output_tokens = exec_output_tokens + comp_output_tokens + planner_output_tokens
+    total_cached_tokens = exec_cached_tokens + comp_cached_tokens
     planner_cost = estimate_cost(model, planner_input_tokens, planner_output_tokens)
-    execution_cost = estimate_cost(model, exec_input_tokens, exec_output_tokens)
-    total_cost = estimate_cost(model, total_input_tokens, total_output_tokens)
+    execution_cost = estimate_cost(
+        model, exec_input_tokens, exec_output_tokens, cached_input_tokens=exec_cached_tokens
+    )
+    compaction_cost = estimate_cost(
+        model, comp_input_tokens, comp_output_tokens, cached_input_tokens=comp_cached_tokens
+    )
+    total_cost = estimate_cost(
+        model, total_input_tokens, total_output_tokens, cached_input_tokens=total_cached_tokens
+    )
+    cache_hit_rate = round(total_cached_tokens / total_input_tokens, 4) if total_input_tokens > 0 else 0.0
 
     return {
         "input_tokens": total_input_tokens,
         "output_tokens": total_output_tokens,
+        "cached_input_tokens": total_cached_tokens,
+        "cache_hit_rate": cache_hit_rate,
+        "cache_saved_usd": estimate_cache_savings(model, total_cached_tokens),
         "cost_usd": total_cost,
         "planner_input_tokens": planner_input_tokens,
         "planner_output_tokens": planner_output_tokens,
@@ -200,4 +272,7 @@ def workflow_cost(db_path: str | None, workflow_id: str, model: str) -> dict[str
         "execution_input_tokens": exec_input_tokens,
         "execution_output_tokens": exec_output_tokens,
         "execution_cost_usd": execution_cost,
+        "compaction_input_tokens": comp_input_tokens,
+        "compaction_output_tokens": comp_output_tokens,
+        "compaction_cost_usd": compaction_cost,
     }

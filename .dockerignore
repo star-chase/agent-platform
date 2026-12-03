@@ -21,4 +21,5 @@ CLASS_LOG.md
 knowledge.md
 INTERVIEW_CARD.md
 tests/
-frontend/
+frontend/node_modules/
+frontend/dist/

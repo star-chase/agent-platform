@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
 from typing import List, Dict, Any, Callable
 import json
 import logging
@@ -126,7 +128,10 @@ class AgentFCPersistentExecutor:
                 if schema["function"]["name"] in self.tool_names
             ]
         control_tools = [REQUEST_APPROVAL_TOOL]
-        if self._has_truncated_output:
+        # KV-Cache 前缀保护（对标 Manus / Anthropic Context Engineering）：
+        # 只要角色拥有业务工具，就从第 0 轮静态挂载 read_tool_output，绝不在任务中途
+        # 发生截断后才动态追加 tools schema —— 否则会在上下文最肥的一轮瞬间击穿前缀缓存。
+        if selected:
             control_tools.append(READ_TOOL_OUTPUT_TOOL)
         return {"tools": selected + control_tools}
 
@@ -170,8 +175,31 @@ class AgentFCPersistentExecutor:
         except Exception as e:
             return f"工具执行出错: {str(e)}"
 
+    def _record_compaction_usage(
+        self, input_tokens: int, output_tokens: int, cached_input_tokens: int = 0
+    ) -> None:
+        """把上下文压缩摘要调用的 token 累加落库，纳入 /cost、/trace 与 90% 预算闸门。"""
+        if not self.task_id or (input_tokens == 0 and output_tokens == 0 and cached_input_tokens == 0):
+            return
+        conn = self._get_connection()
+        try:
+            conn.execute(
+                """
+                UPDATE tasks
+                SET compaction_input_tokens = COALESCE(compaction_input_tokens, 0) + ?,
+                    compaction_output_tokens = COALESCE(compaction_output_tokens, 0) + ?,
+                    compaction_cached_tokens = COALESCE(compaction_cached_tokens, 0) + ?,
+                    updated_at = datetime('now')
+                WHERE id = ?
+                """,
+                (input_tokens, output_tokens, cached_input_tokens, self.task_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
     def _summarize_for_compaction(self, transcript: str) -> str:
-        """调用当前 LLM 生成早期历史摘要；无自定义摘要器且调用失败时由调用方回退到确定性摘要。"""
+        """调用当前 LLM 生成早期历史摘要并记录 token 成本；异常由调用方回退确定性摘要。"""
         if self.compaction_summarizer is not None:
             return self.compaction_summarizer(transcript)
         response = self.llm_client.chat.completions.create(
@@ -182,6 +210,8 @@ class AgentFCPersistentExecutor:
             ],
             max_tokens=512,
         )
+        in_tok, out_tok, cached_tok = self._extract_usage_detail(response)
+        self._record_compaction_usage(in_tok, out_tok, cached_tok)
         return (response.choices[0].message.content or "").strip()
 
     def _maybe_compact_messages(self, system_prompt: str, messages: list) -> list:
@@ -266,36 +296,44 @@ class AgentFCPersistentExecutor:
         return row[0], row[1]
 
     @staticmethod
-    def _extract_usage(response) -> tuple[int, int]:
-        """从 LLM 响应里取出 (input_tokens, output_tokens)（阶段 7-A）。
+    def _extract_usage_detail(response) -> tuple[int, int, int]:
+        """从 LLM 响应提取 (input_tokens, output_tokens, cached_input_tokens)。
 
-        为什么要写成 getattr 兜底：不同厂商/不同 SDK 版本字段名不一样
-        （OpenAI 是 prompt_tokens / completion_tokens），假客户端也未必有这个属性。
-        **计量代码不能因为"拿不到用量"就把主流程搞崩** —— 拿不到就记 0。
+        同时兼容 DeepSeek（prompt_cache_hit_tokens）与 OpenAI（prompt_tokens_details.cached_tokens）。
+        计量代码不能因拿不到字段而拖垮主流程 —— 拿不到统一记 0。
         """
         usage = getattr(response, "usage", None)
         if usage is None:
-            return 0, 0
-        input_tokens = getattr(usage, "prompt_tokens", 0) or 0
-        output_tokens = getattr(usage, "completion_tokens", 0) or 0
-        return int(input_tokens), int(output_tokens)
+            return 0, 0, 0
+        input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+        output_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+
+        cached = getattr(usage, "prompt_cache_hit_tokens", None)
+        if cached is None:
+            details = getattr(usage, "prompt_tokens_details", None)
+            if isinstance(details, dict):
+                cached = details.get("cached_tokens", 0)
+            elif details is not None:
+                cached = getattr(details, "cached_tokens", 0)
+        cached_tokens = max(0, min(int(cached or 0), input_tokens))
+        return input_tokens, output_tokens, cached_tokens
+
+    @staticmethod
+    def _extract_usage(response) -> tuple[int, int]:
+        """向后兼容的二元组用量提取接口 (input_tokens, output_tokens)。"""
+        in_tok, out_tok, _ = AgentFCPersistentExecutor._extract_usage_detail(response)
+        return in_tok, out_tok
 
     def _save_step(self, iteration: int, step_type: str, tool_name: str = None,
                    tool_args: dict = None, observation: str = None, answer: str = None,
                    llm_message = None, input_tokens: int = 0, output_tokens: int = 0,
-                   started_at: str = None):
+                   started_at: str = None, cached_input_tokens: int = 0):
         """保存步骤到数据库
 
         Args:
             llm_message: LLM 的原始 message 对象（含 tool_calls、reasoning_content 等厂商字段）
-            input_tokens / output_tokens: 这一步那次 LLM 调用花的 token（阶段 7-A）
+            input_tokens / output_tokens / cached_input_tokens: 这一步那次 LLM 调用的 token 与缓存命中数
             started_at: **这次 LLM 调用开始**的时刻（阶段 7-C）。
-
-                以前这里靠列默认值 datetime('now')，而 finished_at 也在 INSERT 时取 now ——
-                两个时间戳几乎相同，于是 `finished_at - started_at` 恒为 0，
-                这两列**等于没在用**（追踪功能一直缺的就是这一半数据）。
-                现在：调用前在 run()/resume() 里取一次时间传进来，
-                finished_at 取写库时刻 —— 两者之差就是这次 LLM 调用的真实延迟。
         """
         step_id = str(uuid.uuid4())
         conn = self._get_connection()
@@ -309,8 +347,8 @@ class AgentFCPersistentExecutor:
                 llm_message_json = json.dumps(llm_message.model_dump() if hasattr(llm_message, 'model_dump') else llm_message)
 
             cursor.execute("""
-                INSERT INTO steps (id, task_id, iteration, type, tool_name, tool_args, observation, started_at, finished_at, llm_message_json, input_tokens, output_tokens)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO steps (id, task_id, iteration, type, tool_name, tool_args, observation, started_at, finished_at, llm_message_json, input_tokens, output_tokens, cached_input_tokens)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 step_id,
                 self.task_id,
@@ -324,23 +362,19 @@ class AgentFCPersistentExecutor:
                 llm_message_json,
                 input_tokens,
                 output_tokens,
+                cached_input_tokens,
             ))
 
             conn.commit()
         finally:
             conn.close()
-        # 每存一步打一条 step_saved。task_id **不用手写** —— 上下文里有。
-        # ⚠️ 必须用 extra={...}，不能写成 logger.info("step_saved", iteration=3)：
-        #    logging 的关键字参数只认 exc_info/stack_info/stacklevel/extra，
-        #    多一个就是 TypeError（第一次用结构化日志的人都会踩）。
-        # 这里也可能**没有**上下文（离线单测直接调执行器）：
-        # 少几个字段是正常的，JsonFormatter 不会因此报错。
         step_log_extra = {
             "step_type": step_type,
             "tool_name": tool_name,
             "iteration": iteration,
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
+            "cached_input_tokens": cached_input_tokens,
         }
         logger.info("step_saved", extra=step_log_extra)
 
@@ -457,14 +491,9 @@ class AgentFCPersistentExecutor:
                     **self._tools_kwargs(),
                 )
                 message = response.choices[0].message
-                # 阶段 7-A：这次调用花了多少 token，从响应里取出来传给处理逻辑记账
-                usage = self._extract_usage(response)
+                # 阶段 7-A + P1：提取 (input, output, cached_input) 三元组用于成本、缓存命中率与闸门
+                usage = self._extract_usage_detail(response)
 
-                # 三种情况（工具调用 / 直接回答 / 空响应）统一交给共享方法处理，
-                # 这样 run() 和 resume() 不会各改一份、改一处漏一处
-                # （这份复制粘贴已经坑了三次：并行工具调用、resume 配对、无进展检测）。
-                # 必须传 self.task_id：run() 的入参 task_id 可能是 None
-                # （调用方没传时，任务行是 _create_task 建的，id 记在 self.task_id）
                 result = self._handle_llm_message(
                     message, messages, system_prompt, iteration, self.task_id, usage,
                     call_started_at,
@@ -488,26 +517,49 @@ class AgentFCPersistentExecutor:
             self._update_task_status("FAILED", f"执行出错: {str(e)}")
             raise
 
+    def _execute_tool_batch(
+        self, tool_calls: list[Any]
+    ) -> tuple[list[str], list[dict[str, Any]], list[str]]:
+        """并发执行同一轮的多个工具调用（保持原始返回顺序，并透传 contextvars 日志上下文）。"""
+        prepared: list[tuple[int, str, dict[str, Any], str | None]] = []
+        for idx, tc in enumerate(tool_calls):
+            name = tc.function.name
+            parsed_args, parse_err = self._parse_tool_args(tc.function.arguments)
+            if parse_err is not None:
+                prepared.append((idx, name, {"_raw_arguments": str(tc.function.arguments)}, f"错误：{parse_err}"))
+            else:
+                prepared.append((idx, name, parsed_args or {}, None))
+
+        valid_items = [item for item in prepared if item[3] is None]
+        obs_by_idx: dict[int, str] = {
+            idx: err_msg for idx, _name, _args, err_msg in prepared if err_msg is not None
+        }
+
+        if len(valid_items) == 1:
+            idx, name, args, _ = valid_items[0]
+            obs_by_idx[idx] = self._call_tool(name, args)
+        elif len(valid_items) > 1:
+            max_workers = min(len(valid_items), 4)
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = {}
+                for idx, name, args, _ in valid_items:
+                    ctx = contextvars.copy_context()
+                    futures[idx] = pool.submit(ctx.run, self._call_tool, name, args)
+                for idx, fut in futures.items():
+                    obs_by_idx[idx] = fut.result()
+
+        tool_names = [name for _idx, name, _args, _err in prepared]
+        tool_args_list = [args for _idx, _name, args, _err in prepared]
+        observations = [obs_by_idx[idx] for idx, _name, _args, _err in prepared]
+        return tool_names, tool_args_list, observations
+
     def _handle_llm_message(
         self, message: Any, messages: list, system_prompt: str, iteration: int,
-        task_id: str, usage: tuple[int, int] = (0, 0), started_at: str = None,
+        task_id: str, usage: tuple[int, ...] = (0, 0, 0), started_at: str = None,
     ) -> Dict[str, Any] | None:
-        """处理一轮 LLM 响应。返回结果字典 = 任务已结束；返回 None = 继续下一轮。
-
-        run() 和 resume() 共用这一份逻辑。此前两处各有一份复制粘贴的循环，
-        结果连续出了三次问题（并行工具调用、resume 配对、无进展检测），
-        所以合并到这里——以后只需要改一个地方。
-
-        三种情况：
-        1. LLM 调用工具：一轮 = 一条 step（一次响应可能并行返回多个 tool_call，
-           每个都必须回传配对的 tool 结果）；顺带做无进展检测。
-        2. LLM 直接回答：存 final_answer、置 COMPLETED、结束。
-        3. 空响应（既无 tool_calls 也无 content）：当成一次"无进展"，
-           否则会白烧迭代次数，最后被判"达到最大迭代次数"。
-        """
-        # usage 是**那一次 LLM 调用**的开销，而这一步正是那次调用的结果 ——
-        # 记账要记在产生开销的那一步上。本方法内 3 处 _save_step 都要带上它：
-        # 漏记的后果是成本少算，而"少算"比"算错"更危险（预算防线永远不触发）。
+        in_tok = int(usage[0]) if len(usage) > 0 else 0
+        out_tok = int(usage[1]) if len(usage) > 1 else 0
+        cached_tok = int(usage[2]) if len(usage) > 2 else 0
 
         # ---- 情况 0：Agent 主动请求人工审批（阶段 6-D 动态审批）----
         # 扫描整批 tool_calls（不能只看 tool_calls[0]）：若模型同轮混排普通工具与
@@ -550,8 +602,9 @@ class AgentFCPersistentExecutor:
                 tool_name="request_human_approval",
                 tool_args={**tool_args, "approval_id": approval_id},
                 observation="等待人工审批",
-                input_tokens=usage[0],
-                output_tokens=usage[1],
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                cached_input_tokens=cached_tok,
                 started_at=started_at,
             )
             self.trajectory.append({
@@ -573,25 +626,12 @@ class AgentFCPersistentExecutor:
                 "iterations": iteration + 1,
             }
 
-        # ---- 情况 1：调用工具 ----
+        # ---- 情况 1：调用工具（多工具同轮并发执行，按原始顺序回填配对消息）----
         if message.tool_calls:
             messages.append(message)
 
-            tool_names, tool_args_list, observations = [], [], []
-            for tool_idx, tool_call in enumerate(message.tool_calls):
-                tool_name = tool_call.function.name
-                parsed_args, parse_err = self._parse_tool_args(tool_call.function.arguments)
-                if parse_err is not None:
-                    tool_args = {"_raw_arguments": str(tool_call.function.arguments)}
-                    observation = f"错误：{parse_err}"
-                else:
-                    tool_args = parsed_args or {}
-                    observation = self._call_tool(tool_name, tool_args)
-
-                tool_names.append(tool_name)
-                tool_args_list.append(tool_args)
-                observations.append(observation)
-
+            tool_names, tool_args_list, observations = self._execute_tool_batch(message.tool_calls)
+            for tool_idx, (tool_call, observation) in enumerate(zip(message.tool_calls, observations)):
                 model_observation, was_truncated = truncate_tool_output(
                     observation,
                     self.max_tool_output_chars,
@@ -625,8 +665,9 @@ class AgentFCPersistentExecutor:
                 observation=step_observation,
                 # 必须存原始 assistant 消息，否则 resume() 无法重建 tool_call / tool_result 配对
                 llm_message=message,
-                input_tokens=usage[0],
-                output_tokens=usage[1],
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                cached_input_tokens=cached_tok,
                 started_at=started_at,
             )
             self.trajectory.append({
@@ -652,8 +693,9 @@ class AgentFCPersistentExecutor:
                 step_type="final_answer",
                 answer=message.content,
                 llm_message=message,
-                input_tokens=usage[0],
-                output_tokens=usage[1],
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                cached_input_tokens=cached_tok,
                 started_at=started_at,
             )
             self.trajectory.append({
@@ -698,7 +740,7 @@ class AgentFCPersistentExecutor:
         )
         message = response.choices[0].message
         answer = message.content or "（模型在无工具模式下仍未给出内容）"
-        input_tokens, output_tokens = self._extract_usage(response)   # 阶段 7-A
+        input_tokens, output_tokens, cached_tokens = self._extract_usage_detail(response)
 
         self._save_step(
             iteration=step_number,
@@ -707,6 +749,7 @@ class AgentFCPersistentExecutor:
             llm_message=message,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cached_input_tokens=cached_tokens,
             started_at=call_started_at,
         )
         self.trajectory.append({
@@ -957,7 +1000,7 @@ class AgentFCPersistentExecutor:
                     **self._tools_kwargs(),
                 )
                 message = response.choices[0].message
-                usage = self._extract_usage(response)      # 阶段 7-A：续跑同样要记账
+                usage = self._extract_usage_detail(response)      # 阶段 7-A + P1：续跑同样记账与缓存命中
 
                 # 和 run() 走同一份逻辑：工具调用 / 直接回答 / 空响应 三合一
                 # 必须传 self.task_id：run() 的入参 task_id 可能是 None

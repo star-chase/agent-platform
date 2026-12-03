@@ -59,10 +59,15 @@ export function TraceWaterfall({ trace, cost, onSelectNode }: TraceWaterfallProp
               {budget !== null ? `上限 ${formatUsd(budget)}` : "无预算上限"}
             </span>
           </div>
-          {(cost?.planner_cost_usd !== undefined || cost?.execution_cost_usd !== undefined) && (
-            <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-slate-400">
+          {(cost?.planner_cost_usd !== undefined ||
+            cost?.execution_cost_usd !== undefined ||
+            cost?.compaction_cost_usd !== undefined) && (
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] text-slate-400">
               <span>规划 {formatUsd(cost?.planner_cost_usd ?? 0)}</span>
               <span>执行 {formatUsd(cost?.execution_cost_usd ?? 0)}</span>
+              {(cost?.compaction_cost_usd ?? 0) > 0 && (
+                <span>压缩 {formatUsd(cost?.compaction_cost_usd ?? 0)}</span>
+              )}
             </div>
           )}
           {budget !== null && (
@@ -137,6 +142,13 @@ export function TraceWaterfall({ trace, cost, onSelectNode }: TraceWaterfallProp
             <div>
               In {formatTokens(cost?.input_tokens)} / Out {formatTokens(cost?.output_tokens)}
             </div>
+            {(cost?.cached_input_tokens ?? trace?.cache?.cached_input_tokens ?? 0) > 0 && (
+              <div className="text-emerald-300/90">
+                KV-Cache 命中{" "}
+                {(((cost?.cache_hit_rate ?? trace?.cache?.cache_hit_rate ?? 0) * 100)).toFixed(1)}%
+                （省 {formatUsd(cost?.cache_saved_usd ?? trace?.cache?.cache_saved_usd ?? 0)}）
+              </div>
+            )}
             {trace?.slowest_node && (
               <div className="truncate">
                 最慢节点：<span className="text-slate-200">{trace.slowest_node.node_id}</span> (

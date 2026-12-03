@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   FileText,
@@ -82,6 +82,7 @@ export default function App() {
   const [tab, setTab] = useState<CenterTab>("dag");
   const [composerOpen, setComposerOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const refreshTimerRef = useRef<number | null>(null);
 
   const refreshSidebar = useCallback(async () => {
     const [ok, list, pending] = await Promise.all([
@@ -137,7 +138,28 @@ export default function App() {
     void refreshActiveWorkflow(activeWorkflowId);
   }, [activeWorkflowId, refreshActiveWorkflow]);
 
-  // 订阅实时 SSE（先收快照再收增量，带断线指数退避重连）
+  const scheduleRefreshActiveWorkflow = useCallback(
+    (wfId: string, delayMs = 150) => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+      refreshTimerRef.current = window.setTimeout(() => {
+        refreshTimerRef.current = null;
+        void refreshActiveWorkflow(wfId);
+      }, delayMs);
+    },
+    [refreshActiveWorkflow]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+    };
+  }, []);
+
+  // 订阅实时 SSE（先收快照再收增量，带断线指数退避重连与突发事件刷新合并）
   useEffect(() => {
     if (!activeWorkflowId) return;
     const unsubscribe = subscribeWorkflowEvents({
@@ -149,7 +171,7 @@ export default function App() {
             setLiveWorkflowStatus(ev.status as WorkflowStatus);
           }
           if (ev.status === "COMPLETED" || ev.status === "FAILED") {
-            void refreshActiveWorkflow(activeWorkflowId);
+            scheduleRefreshActiveWorkflow(activeWorkflowId, 80);
             void refreshSidebar();
           }
           return;
@@ -186,13 +208,13 @@ export default function App() {
             ev.type === "node_waiting_approval" ||
             ev.type === "node_dispatched"
           ) {
-            void refreshActiveWorkflow(activeWorkflowId);
+            scheduleRefreshActiveWorkflow(activeWorkflowId, 150);
           }
         }
       },
     });
     return unsubscribe;
-  }, [activeWorkflowId, refreshActiveWorkflow, refreshSidebar]);
+  }, [activeWorkflowId, scheduleRefreshActiveWorkflow, refreshSidebar]);
 
   const traceByNode = useMemo<Record<string, TraceNodeSummary>>(() => {
     const out: Record<string, TraceNodeSummary> = {};

@@ -173,7 +173,9 @@ def test_run_task_without_profile_keeps_defaults(tmp_path):
 
     call = client.completions.calls[0]
     assert "你是一个智能助手" in call["messages"][0]["content"]
-    assert {tool["function"]["name"] for tool in call["tools"]} == set(TOOLS) | {"request_human_approval"}
+    assert {tool["function"]["name"] for tool in call["tools"]} == (
+        set(TOOLS) | {"request_human_approval", "read_tool_output"}
+    )
 
 
 def test_run_task_with_analyst_profile(tmp_path):
@@ -194,7 +196,7 @@ def test_run_task_with_analyst_profile(tmp_path):
     call = client.completions.calls[0]
     assert call["messages"][0]["content"].startswith(AGENT_PROFILES["analyst"].system_prompt)
     assert {tool["function"]["name"] for tool in call["tools"]} == {
-        "calculator", "search", "request_human_approval",
+        "calculator", "search", "request_human_approval", "read_tool_output",
     }
 
 

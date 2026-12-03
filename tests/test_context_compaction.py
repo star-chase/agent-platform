@@ -157,8 +157,9 @@ def test_executor_truncates_huge_tool_output_and_supports_read_tool_output(tmp_p
     assert executor.truncation_count == 1
     first_call_tools = [t["function"]["name"] for t in client.completions.calls[0]["tools"]]
     second_call_tools = [t["function"]["name"] for t in client.completions.calls[1]["tools"]]
-    assert "read_tool_output" not in first_call_tools
-    assert "read_tool_output" in second_call_tools
+    # KV-Cache 前缀保护：read_tool_output 从第 0 轮静态挂载，截断前后 tools schema 字节级不变
+    assert "read_tool_output" in first_call_tools
+    assert first_call_tools == second_call_tools
 
     second_call_tool_msg = client.completions.calls[1]["messages"][-1]["content"]
     assert len(second_call_tool_msg) <= 300

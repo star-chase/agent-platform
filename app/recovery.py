@@ -21,20 +21,40 @@ logger = logging.getLogger(__name__)
 
 
 def recover_stale_tasks(db_path: str | None = None, timeout_minutes: int | None = None) -> list[str]:
-    """把卡在 RUNNING 超过 timeout_minutes 的任务标记为 FAILED，返回被回收的 task_id。"""
+    """把租约过期或卡在 RUNNING 超时的任务标记为 FAILED，返回被回收的 task_id。
+
+    双轨判定（P1 Lease 心跳 + 向后兼容）：
+    - 已持有租约（`lease_expires_at IS NOT NULL`）：仅当租约过期才回收。
+      死进程在几十秒内即可被感知，活着的 30 分钟长任务靠心跳续约绝不会被误杀；
+    - 未持租约的旧数据（`lease_expires_at IS NULL`）：沿用 `updated_at < -timeout_minutes` 兜底。
+    """
     minutes = timeout_minutes or get_settings().stale_task_minutes
     conn = connect(db_path)
     try:
         rows = conn.execute(
-            "SELECT id FROM tasks WHERE status = 'RUNNING' AND updated_at < datetime('now', ?)",
+            "SELECT id, lease_expires_at FROM tasks "
+            "WHERE status = 'RUNNING' AND ("
+            "  (lease_expires_at IS NOT NULL AND lease_expires_at < datetime('now')) "
+            "  OR (lease_expires_at IS NULL AND updated_at < datetime('now', ?))"
+            ")",
             (f"-{minutes} minutes",),
         ).fetchall()
         task_ids = [row[0] for row in rows]
-        if task_ids:
+        if rows:
+            updates = [
+                (
+                    "Worker 租约已过期（进程失联），任务已被回收"
+                    if row[1] is not None
+                    else f"任务卡在 RUNNING 超过 {minutes} 分钟，已被回收",
+                    row[0],
+                )
+                for row in rows
+            ]
             conn.executemany(
-                "UPDATE tasks SET status = 'FAILED', answer = ?, updated_at = datetime('now') "
+                "UPDATE tasks SET status = 'FAILED', answer = ?, "
+                "lease_owner = NULL, lease_expires_at = NULL, updated_at = datetime('now') "
                 "WHERE id = ?",
-                [(f"任务卡在 RUNNING 超过 {minutes} 分钟，已被回收", task_id) for task_id in task_ids],
+                updates,
             )
             conn.commit()
         return task_ids

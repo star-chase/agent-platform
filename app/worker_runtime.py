@@ -1,6 +1,9 @@
 import json
 import logging
+import socket
 import sqlite3
+import threading
+import uuid
 from typing import Any
 import os
 
@@ -8,8 +11,8 @@ from app.config import get_settings
 from app.agent_fc_persistent import AgentFCPersistentExecutor
 from app.approvals import create_approval_request
 from app.agent_profiles import AgentProfile, get_profile
-from app.db import connect as connect_db, utc_now_ms
-from app.events import publish_event, publish_workflow_event
+from app.db import connect as connect_db, utc_after_seconds_ms, utc_now_ms
+from app.events import notify_orchestrator_wake, publish_event, publish_workflow_event
 from app.logging_setup import log_context
 
 
@@ -17,18 +20,23 @@ logger = logging.getLogger(__name__)
 
 
 class PersistentTaskRuntime:
-    """把通用 Worker 和 SQLite 持久化 Agent 接起来。
+    """把通用 Worker 和 SQLite/PostgreSQL 持久化 Agent 接起来（含 Lease 心跳续约与事件唤醒）。"""
 
-    阶段 5-E-2：这里还要负责"给子任务装配角色"——
-    子任务在 DAG 里的节点带着 agent_type，runtime 按它把对应的
-    system prompt 和工具集装进执行器，这样同一个 workflow 里
-    researcher / analyst / writer 才会真的用不同的工具。
-    """
-
-    def __init__(self, db_path: str = "agent.db", redis_client: Any = None, llm_client: Any = None):
+    def __init__(
+        self,
+        db_path: str = "agent.db",
+        redis_client: Any = None,
+        llm_client: Any = None,
+        worker_id: str | None = None,
+        lease_seconds: float | None = None,
+    ):
         self.db_path = db_path
         self.redis_client = redis_client
         self.llm_client = llm_client
+        self.worker_id = worker_id or f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+        self.lease_seconds = (
+            float(lease_seconds) if lease_seconds is not None else float(get_settings().task_lease_seconds)
+        )
 
     def load_task(self, task_id: str) -> dict[str, Any] | None:
         """从数据库读取队列任务。"""
@@ -44,20 +52,17 @@ class PersistentTaskRuntime:
             conn.close()
 
     def claim_task(self, task_id: str) -> dict[str, Any] | None:
-        """原子 CAS 抢占任务：仅当 status 仍为 PENDING 时置为 RUNNING 并返回任务行。
-
-        消除「先 SELECT 判 PENDING、再在执行器里 UPDATE RUNNING」的 TOCTOU 竞态：
-        当孤儿补偿重投或队列出现重复消息时，多个 worker 并发抢同一个 task_id，
-        数据库行锁/写锁保证至多一个 worker 的 rowcount == 1。
-        """
+        """原子 CAS 抢占任务并签发 Lease 租约：仅当 status 仍为 PENDING 时置为 RUNNING。"""
+        lease_until = utc_after_seconds_ms(self.lease_seconds)
         conn = connect_db(self.db_path, row_factory=True)
         try:
             cur = conn.execute(
                 "UPDATE tasks SET status = 'RUNNING', "
                 "started_at = COALESCE(started_at, ?), "
+                "lease_owner = ?, lease_expires_at = ?, "
                 "updated_at = datetime('now') "
                 "WHERE id = ? AND status = 'PENDING'",
-                (utc_now_ms(), task_id),
+                (utc_now_ms(), self.worker_id, lease_until, task_id),
             )
             conn.commit()
             if cur.rowcount != 1:
@@ -70,6 +75,51 @@ class PersistentTaskRuntime:
             return dict(row) if row else None
         finally:
             conn.close()
+
+    def renew_lease(self, task_id: str) -> bool:
+        """续期当前 Worker 持有的任务租约；若任务已退出 RUNNING 或归属变更返回 False。"""
+        lease_until = utc_after_seconds_ms(self.lease_seconds)
+        conn = connect_db(self.db_path)
+        try:
+            cur = conn.execute(
+                "UPDATE tasks SET lease_expires_at = ?, updated_at = datetime('now') "
+                "WHERE id = ? AND status = 'RUNNING' AND lease_owner = ?",
+                (lease_until, task_id, self.worker_id),
+            )
+            conn.commit()
+            return cur.rowcount == 1
+        finally:
+            conn.close()
+
+    def _clear_lease(self, task_id: str) -> None:
+        conn = connect_db(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE tasks SET lease_owner = NULL, lease_expires_at = NULL "
+                "WHERE id = ? AND lease_owner = ?",
+                (task_id, self.worker_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _start_heartbeat(self, task_id: str) -> tuple[threading.Event, threading.Thread]:
+        stop_event = threading.Event()
+        interval = max(0.05, self.lease_seconds / 3.0)
+
+        def _beat() -> None:
+            while not stop_event.wait(interval):
+                try:
+                    if not self.renew_lease(task_id):
+                        break
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("lease_renew_failed", extra={"task_id": task_id, "error": str(exc)})
+
+        thread = threading.Thread(
+            target=_beat, name=f"lease-{task_id[:8]}", daemon=True
+        )
+        thread.start()
+        return stop_event, thread
 
     def mark_failed(self, task_id: str, error: Exception) -> None:
         """任务异常退出时的兜底：把还在 PENDING/RUNNING 的任务标记为 FAILED。
@@ -212,20 +262,20 @@ class PersistentTaskRuntime:
             # 已经有执行记录 = 续跑（审批批准后重新入队 / 失败重试），必须 resume：
             # run() 会从 iteration 1 重新写 step，直接撞 UNIQUE(task_id, iteration)
             self._mark_task_started(task_id)
+            hb_stop, hb_thread = self._start_heartbeat(task_id)
             try:
                 if self._has_steps(task_id):
                     result = executor.resume(task_id)
                 else:
                     result = executor.run(task["question"], task_id=task_id)
             finally:
+                hb_stop.set()
+                hb_thread.join(timeout=1.0)
+                self._clear_lease(task_id)
                 # finally 而不是"跑完再记"：异常路径同样要留下结束时间，
                 # 否则 trace 上恰好是"失败的那次"没有耗时 —— 最需要它的时候没有。
                 self._mark_task_finished(task_id)
 
-            # 只有属于某个 workflow 的节点任务才发（阶段 4 的老任务不在 DAG 里）；
-            # status 从库里读真实值：CANCELLED / FAILED 的语义只有数据库知道
-            # status 从库里读真实值：CANCELLED / FAILED / WAITING_APPROVAL 只有数据库知道。
-            # 提前算一次，日志和事件共用同一个值（别查两遍，两遍之间状态可能已经变了）
             status = self.get_status(task_id)
             logger.info("task_completed", extra={"status": status})
 
@@ -238,4 +288,7 @@ class PersistentTaskRuntime:
                     "status": status,
                 }
                 publish_workflow_event(workflow_id, event, client=self.redis_client)
+                # 事件驱动唤醒编排器，避免干等 2 秒轮询窗口
+                if self.redis_client is not None:
+                    notify_orchestrator_wake(reason=f"node_finished:{workflow_id}", client=self.redis_client)
             return result

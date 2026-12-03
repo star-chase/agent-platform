@@ -88,6 +88,9 @@ export interface WorkflowCostReport {
   budget_usd: number | null;
   input_tokens: number;
   output_tokens: number;
+  cached_input_tokens?: number;
+  cache_hit_rate?: number;
+  cache_saved_usd?: number;
   cost_usd: number;
   planner_input_tokens?: number;
   planner_output_tokens?: number;
@@ -95,6 +98,9 @@ export interface WorkflowCostReport {
   execution_input_tokens?: number;
   execution_output_tokens?: number;
   execution_cost_usd?: number;
+  compaction_input_tokens?: number;
+  compaction_output_tokens?: number;
+  compaction_cost_usd?: number;
 }
 
 export interface PlannerTraceSummary {
@@ -102,6 +108,19 @@ export interface PlannerTraceSummary {
   input_tokens: number;
   output_tokens: number;
   cost_usd: number;
+}
+
+export interface CompactionTraceSummary {
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  cost_usd: number;
+}
+
+export interface CacheTraceSummary {
+  cached_input_tokens: number;
+  cache_hit_rate: number;
+  cache_saved_usd: number;
 }
 
 export interface TraceAttempt {
@@ -149,6 +168,8 @@ export interface WorkflowTrace {
   updated_at: string;
   duration_ms: number | null;
   planner?: PlannerTraceSummary;
+  compaction?: CompactionTraceSummary;
+  cache?: CacheTraceSummary;
   attempts: TraceAttempt[];
   nodes: TraceNodeSummary[];
   critical_path: string[];

@@ -48,6 +48,8 @@ class WorkflowOrchestrator:
         recover_orphans: Callable[[], Any] | None = None,
         publish: Callable[[str, dict[str, Any]], None] | None = None,
         request_approval: Callable[[str, str, str, str | None], None] | None = None,
+        wait_for_wake: Callable[[float], Any] | None = None,
+        acquire_leader: Callable[[], bool] | None = None,
     ):
         self.store = store
         self.enqueue = enqueue
@@ -66,6 +68,9 @@ class WorkflowOrchestrator:
         # 可注入的"发布 workflow 级事件"函数（编排器掌握全局状态，是终态事件的发布方）；
         # 离线测试不注入就是 None，所以调用点必须判空。
         self.publish = publish
+        # P1：事件驱动唤醒（BRPOP 有界阻塞）与 Active-Standby 选主锁，默认退回纯轮询/单实例
+        self.wait_for_wake = wait_for_wake
+        self.acquire_leader = acquire_leader
 
     def _load_dag(self, workflow_id: str):
         """从数据库读回 dag JSON，用 plan_to_dag 重新校验并重建 DAG 对象。"""
@@ -75,13 +80,10 @@ class WorkflowOrchestrator:
         return plan_to_dag(workflow["dag"])
 
     def run_once(self) -> list[tuple[str, str]]:
-        """对每个 RUNNING 的 workflow 各 tick 一次。
-
-        Returns:
-            本轮所有"非 WAITING"的 (workflow_id, tick 结果) 列表，
-            例如 [("wf-1", "DISPATCHED"), ("wf-2", "COMPLETED")]。
-            WAITING 表示没什么可做，不算推进。
-        """
+        """对每个 RUNNING 的 workflow 各 tick 一次。"""
+        if self.acquire_leader is not None and not self.acquire_leader():
+            logger.debug("orchestrator_standby_skip")
+            return []
         if self.recover_stale:
             self.recover_stale()
         if self.recover_orphans:
@@ -142,20 +144,29 @@ class WorkflowOrchestrator:
         return advance
 
     def run_forever(self) -> None:
-        """持续编排，直到 should_stop() 返回 True。"""
+        """持续编排（事件唤醒 + 有界兜底轮询），直到 should_stop() 返回 True。"""
         while not self.should_stop():
             self.run_once()
-            time.sleep(self.poll_interval)
+            if self.wait_for_wake is not None:
+                self.wait_for_wake(self.poll_interval)
+            else:
+                time.sleep(self.poll_interval)
 
 
 def main() -> None:
     """组装真实依赖并启动编排进程：python -m app.orchestrator"""
     import os
+    import socket
+    import uuid
 
     from dotenv import load_dotenv
 
     from app.approvals import create_approval_request
-    from app.events import publish_workflow_event
+    from app.events import (
+        publish_workflow_event,
+        try_acquire_or_renew_leader,
+        wait_orchestrator_wake,
+    )
     from app.queue import enqueue_task, get_redis_client
     from app.config import describe_settings
     from app.logging_setup import setup_logging
@@ -163,18 +174,13 @@ def main() -> None:
     from app.workflow_store import SQLiteWorkflowStore
 
     load_dotenv()
-    # 编排进程的日志是排查"workflow 为什么卡住"的第一现场：
-    # 谁被派发了、谁在等审批、哪个节点把整条流水线拖死了。
     settings = get_settings()
-    # ⚠️ 顺序：**先配置日志，再打第一条日志**。
-    # 反过来的话，第一条日志（恰好是最有用的那条"启动快照"）根本进不了 handler ——
-    # 它会被 root logger 的 lastResort 丢到 stderr，而你正把 stderr 重定向到 /dev/null，
-    # 于是"启动快照"变成了"什么都没有"。（这条是实测踩出来的，不是理论。）
     setup_logging(log_path=settings.log_path)
-    # 启动时把配置打出来（不含密钥）：排障第一个问题永远是"这个进程到底连的哪个库"。
-    logger.info("orchestrator_starting", extra=describe_settings(settings))
+    leader_id = f"orch-{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+    logger.info("orchestrator_starting", extra={**describe_settings(settings), "leader_id": leader_id})
     db_path = settings.database_path
     redis_client = get_redis_client()
+    leader_ttl = max(10.0, settings.orchestrator_poll_interval * 5.0)
     store = SQLiteWorkflowStore(db_path)
     orchestrator = WorkflowOrchestrator(
         store,
@@ -196,6 +202,8 @@ def main() -> None:
         request_approval=lambda workflow_id, node_id, task_id, reason: create_approval_request(
             db_path, task_id, workflow_id, node_id, reason
         ),
+        wait_for_wake=lambda interval: wait_orchestrator_wake(interval, client=redis_client),
+        acquire_leader=lambda: try_acquire_or_renew_leader(leader_id, leader_ttl, client=redis_client),
     )
     orchestrator.run_forever()
 

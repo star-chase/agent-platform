@@ -72,9 +72,11 @@ def test_executor_uses_injected_system_prompt(tmp_path):
     assert "request_human_approval" in sent_system["content"]
 
 
-# 阶段 6-D 的控制面工具：请求人工审批。它**不参与角色裁剪**——
-# 恰恰是 writer 这种"要对外发布"的角色最需要它。
+# 阶段 6-D + P1 的控制面工具：
+# - request_human_approval 对所有角色生效（含无工具的 writer）；
+# - read_tool_output 为保护前缀 KV-Cache，对拥有业务工具的角色从第 0 轮静态挂载。
 CONTROL_TOOL = "request_human_approval"
+READ_BACK_TOOL = "read_tool_output"
 
 
 def test_executor_filters_tools_by_profile(tmp_path):
@@ -82,7 +84,7 @@ def test_executor_filters_tools_by_profile(tmp_path):
     executor.run("算一下")
 
     names = [tool["function"]["name"] for tool in client.completions.calls[0]["tools"]]
-    assert names == ["calculator", CONTROL_TOOL]
+    assert names == ["calculator", CONTROL_TOOL, READ_BACK_TOOL]
 
 
 def test_tool_less_profile_still_gets_the_control_tool(tmp_path):
@@ -99,9 +101,9 @@ def test_tool_less_profile_still_gets_the_control_tool(tmp_path):
 
 
 def test_executor_without_profile_keeps_all_tools(tmp_path):
-    """不传角色档案时保持旧行为：全部业务工具可用（兼容阶段 1-4 的老调用）。"""
+    """不传角色档案时保持旧行为：全部业务工具 + 控制面工具静态可用。"""
     executor, client = make_executor(tmp_path)
     executor.run("随便问点什么")
 
     names = {tool["function"]["name"] for tool in client.completions.calls[0]["tools"]}
-    assert names == set(TOOLS) | {CONTROL_TOOL}
+    assert names == set(TOOLS) | {CONTROL_TOOL, READ_BACK_TOOL}

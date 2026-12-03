@@ -1,9 +1,24 @@
 import asyncio
+import inspect
 import json
 from collections.abc import AsyncIterator
 from typing import Any, Callable
 
 from app.events import event_channel
+
+
+async def _close_subscription(subscription: Any) -> None:
+    aclose = getattr(subscription, "aclose", None)
+    if callable(aclose):
+        res = aclose()
+        if inspect.isawaitable(res):
+            await res
+        return
+    close = getattr(subscription, "close", None)
+    if callable(close):
+        res = close()
+        if inspect.isawaitable(res):
+            await res
 
 
 async def event_stream(
@@ -16,23 +31,15 @@ async def event_stream(
 ) -> AsyncIterator[dict[str, str]]:
     """先发快照（历史事件），再持续发实时事件。
 
-    阶段 5-H 泛化成"任何有快照 + 有实时事件的资源"：用 channel 指定订阅哪个频道，
-    task 级（/tasks/{id}/events）和 workflow 级（/workflows/{id}/events）共用这一套。
-
-    两个关键设计（都是踩过坑才定下来的）：
-
-    1. **先订阅、再读快照**。Redis Pub/Sub 不保存历史，订阅之前发布的消息永远收不到；
-       如果先读快照再订阅，两者之间就有一段"空窗"——这期间发布的事件既不在快照里
-       （快照已读完），也不会被订阅收到，客户端会**永远少看到一步**。
-       先订阅之后，空窗期的消息缓存在 pubsub 对象里，进循环时依次读出。
-       代价是可能收到"快照里已经有"的重复事件，所以状态类事件必须做成**幂等**的。
-
-    2. **subscribe 拿到资源后立刻进 try/finally**。释放范围必须包住"从获取资源那一刻起"
-       的全部出口——包括"读完快照发现已终态，直接 return"这条最常见的路径，
-       否则每个终态请求都会泄漏一个 Redis 连接。
+    P1 异步升级：
+    - 当 subscribe 返回原生异步订阅对象（如 redis.asyncio.PubSub）时，直接在事件循环
+      await get_message(timeout=1.0)，**零线程池线程占用**，消除 40 并发 SSE 打爆线程池的天花板；
+    - 当 subscribe 返回同步订阅对象（如离线单测假订阅或旧客户端）时，继续走 asyncio.to_thread 兜底。
     """
     channel = channel or event_channel(resource_id)
     subscription = subscribe(channel)
+    if inspect.isawaitable(subscription):
+        subscription = await subscription
     try:
         for item in load_history(resource_id):
             yield {"event": item.get("type", "step"), "data": json.dumps(item, ensure_ascii=False)}
@@ -41,12 +48,19 @@ async def event_stream(
         if is_terminal(resource_id):
             return
 
+        get_msg_fn = getattr(subscription, "get_message", None)
+        is_async_sub = inspect.iscoroutinefunction(get_msg_fn)
+
         while True:
             if read_message is not None:
                 message = await read_message(subscription)
+            elif is_async_sub:
+                message = await subscription.get_message(
+                    ignore_subscribe_messages=True,
+                    timeout=1.0,
+                )
             else:
-                # get_message 是**同步阻塞**调用（最长等 timeout 秒），必须丢到线程里，
-                # 否则会卡住整个事件循环——阶段 1 思考题 6 的同一个坑。
+                # 同步订阅客户端必须丢到线程里等待，避免阻塞事件循环
                 message = await asyncio.to_thread(
                     subscription.get_message,
                     ignore_subscribe_messages=True,
@@ -63,6 +77,4 @@ async def event_stream(
             if is_terminal(resource_id):
                 break
     finally:
-        close = getattr(subscription, "close", None)
-        if close:
-            close()
+        await _close_subscription(subscription)

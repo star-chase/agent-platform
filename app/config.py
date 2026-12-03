@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     # ---- 编排 ----
     orchestrator_poll_interval: float = 2.0
     stale_task_minutes: int = 15
+    # Worker 执行任务的 Lease 租约时长（秒）：心跳每 TTL/3 续约一次，
+    # 死节点在租约过期后立刻被回收（秒级），活任务无论跑多久都不会被误杀。
+    task_lease_seconds: int = 60
     # 孤儿 PENDING 任务重新入队的阈值（秒）。0 = 关闭：
     # 队列消息丢了（Redis 非正常宕机）而任务还是 PENDING 时，靠它按 DB 状态补偿重投。
     orphan_task_recovery_seconds: int = 0

@@ -32,12 +32,13 @@ SQLite 路径**故意保留**：230 条离线测试跑在临时 SQLite 上只要
 
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.config import get_settings
 
 DEFAULT_DB_PATH = "agent.db"
 SQLITE_TIMEOUT_SECONDS = 30
+
 
 def utc_now_ms() -> str:
     """当前 UTC 时间，**毫秒精度**，字符串格式与 SQLite 的 datetime('now') 完全一致。
@@ -55,6 +56,12 @@ def utc_now_ms() -> str:
     数据库取结束"会把两者之间的时钟漂移算进耗时里（阶段 8-0 换远程 PG 后这个问题会放大）。
     """
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+
+def utc_after_seconds_ms(seconds: float) -> str:
+    """当前 UTC 时间往后偏移 seconds 秒（毫秒精度，与 utc_now_ms / DB 时间戳逐字符对齐）。"""
+    target = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+    return target.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
 def get_db_path() -> str:
@@ -254,15 +261,50 @@ class _NamedCursor:
         return self._cursor.rowcount if self._cursor else -1
 
 
+_pg_pool = None
+_pg_pool_url: str | None = None
+
+
+def _get_pg_pool(url: str):
+    """若环境安装了 psycopg_pool，则按连接串惰性复用 PostgreSQL 连接池。"""
+    global _pg_pool, _pg_pool_url
+    if _pg_pool is not None and _pg_pool_url == url:
+        return _pg_pool
+    try:
+        from psycopg_pool import ConnectionPool
+    except ImportError:
+        return None
+    if _pg_pool is not None:
+        _pg_pool.close()
+    _pg_pool = ConnectionPool(
+        conninfo=url,
+        min_size=1,
+        max_size=10,
+        kwargs={"row_factory": _postgres_row_factory},
+    )
+    _pg_pool_url = url
+    return _pg_pool
+
+
+def close_pg_pool() -> None:
+    """关闭已打开的 PostgreSQL 连接池（用于进程退出或测试清理）。"""
+    global _pg_pool, _pg_pool_url
+    if _pg_pool is not None:
+        _pg_pool.close()
+        _pg_pool = None
+        _pg_pool_url = None
+
+
 class Connection:
     """统一连接接口：execute / cursor / commit / close。
 
     业务代码只认识这三个方法，所以它完全不知道自己跑在 SQLite 还是 PostgreSQL 上。
     """
 
-    def __init__(self, raw, dialect: str) -> None:
+    def __init__(self, raw, dialect: str, *, release_fn=None) -> None:
         self._raw = raw
         self.dialect = dialect
+        self._release_fn = release_fn
 
     def execute(self, sql: str, params=()) -> Cursor:
         cursor = self._raw.cursor()
@@ -282,6 +324,10 @@ class Connection:
         self._raw.commit()
 
     def close(self) -> None:
+        if self._release_fn is not None:
+            fn, self._release_fn = self._release_fn, None
+            fn(self._raw)
+            return
         self._raw.close()
 
     def __enter__(self):
@@ -292,15 +338,16 @@ class Connection:
 
 
 def connect(db_path: str | None = None, *, row_factory: bool = False) -> Connection:
-    """建立连接。DATABASE_URL 有值就走 PostgreSQL，否则用 SQLite 文件。
-
-    `row_factory` 保留只是为了不改调用方 —— 现在**两种方言都返回 Row**
-    （Row 同时支持下标和列名），所以这个参数已经没有作用了。
-    """
+    """建立连接。DATABASE_URL 有值就走 PostgreSQL（优先走连接池），否则用 SQLite 文件。"""
     if current_dialect() == "postgres":
+        url = get_database_url()
+        pool = _get_pg_pool(url) if url else None
+        if pool is not None:
+            raw = pool.getconn()
+            return Connection(raw, "postgres", release_fn=pool.putconn)
         import psycopg
 
-        raw = psycopg.connect(get_database_url(), row_factory=_postgres_row_factory)
+        raw = psycopg.connect(url, row_factory=_postgres_row_factory)
         return Connection(raw, "postgres")
 
     raw = sqlite3.connect(
@@ -404,6 +451,11 @@ def _ensure_schema_sqlite(conn: Connection) -> None:
         ("upstream_outputs", "TEXT"),
         ("started_at", "TEXT"),
         ("finished_at", "TEXT"),
+        ("lease_owner", "TEXT"),
+        ("lease_expires_at", "TEXT"),
+        ("compaction_input_tokens", "INTEGER DEFAULT 0"),
+        ("compaction_output_tokens", "INTEGER DEFAULT 0"),
+        ("compaction_cached_tokens", "INTEGER DEFAULT 0"),
     ):
         if column not in task_columns:
             conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} {ddl}")
@@ -414,6 +466,7 @@ def _ensure_schema_sqlite(conn: Connection) -> None:
     for column, ddl in (
         ("input_tokens", "INTEGER DEFAULT 0"),
         ("output_tokens", "INTEGER DEFAULT 0"),
+        ("cached_input_tokens", "INTEGER DEFAULT 0"),
     ):
         if column not in step_columns:
             conn.execute(f"ALTER TABLE steps ADD COLUMN {column} {ddl}")
@@ -510,15 +563,18 @@ def _ensure_schema_postgres(conn: Connection) -> None:
         ("upstream_outputs", "TEXT"),
         ("started_at", "TEXT"),
         ("finished_at", "TEXT"),
-        ("budget_usd", "REAL"),      # 注意：budget_usd 属于 workflows，见下面单独一条
+        ("lease_owner", "TEXT"),
+        ("lease_expires_at", "TEXT"),
+        ("compaction_input_tokens", "INTEGER DEFAULT 0"),
+        ("compaction_output_tokens", "INTEGER DEFAULT 0"),
+        ("compaction_cached_tokens", "INTEGER DEFAULT 0"),
     ):
-        if column == "budget_usd":
-            continue
         conn.execute(f"ALTER TABLE tasks ADD COLUMN IF NOT EXISTS {column} {ddl}")
 
     conn.execute("ALTER TABLE steps ADD COLUMN IF NOT EXISTS llm_message_json TEXT")
     conn.execute("ALTER TABLE steps ADD COLUMN IF NOT EXISTS input_tokens INTEGER DEFAULT 0")
     conn.execute("ALTER TABLE steps ADD COLUMN IF NOT EXISTS output_tokens INTEGER DEFAULT 0")
+    conn.execute("ALTER TABLE steps ADD COLUMN IF NOT EXISTS cached_input_tokens INTEGER DEFAULT 0")
     conn.execute("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS budget_usd REAL")
     conn.execute("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS planner_input_tokens INTEGER DEFAULT 0")
     conn.execute("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS planner_output_tokens INTEGER DEFAULT 0")

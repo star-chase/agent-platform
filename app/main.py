@@ -14,7 +14,13 @@ from app.db import connect, get_db_path
 from app.sse import event_stream
 import os
 from sse_starlette.sse import EventSourceResponse
-from app.events import get_redis_client, publish_workflow_event, workflow_channel
+from app.events import (
+    get_async_redis_client,
+    get_redis_client,
+    notify_orchestrator_wake,
+    publish_workflow_event,
+    workflow_channel,
+)
 from app.workflow_events import build_snapshot, is_terminal_workflow
 from app.cancellation import cancel_task, TaskNotFoundError, TaskNotCancellableError, TERMINAL_STATUSES
 from app.task_submit import create_and_enqueue_task
@@ -130,9 +136,33 @@ async def get_task(task_id: str):
         conn.close()
 
 
+class _ManagedAsyncPubSub:
+    """包装 redis.asyncio PubSub 与客户端，确保 SSE 关闭时同步释放连接。"""
+
+    def __init__(self, client, pubsub) -> None:
+        self._client = client
+        self._pubsub = pubsub
+
+    async def get_message(self, **kwargs):
+        return await self._pubsub.get_message(**kwargs)
+
+    async def aclose(self) -> None:
+        try:
+            await self._pubsub.aclose()
+        finally:
+            await self._client.aclose()
+
+
+async def _subscribe_async(channel: str) -> _ManagedAsyncPubSub:
+    client = get_async_redis_client()
+    pubsub = client.pubsub()
+    await pubsub.subscribe(channel)
+    return _ManagedAsyncPubSub(client, pubsub)
+
+
 @app.get("/tasks/{task_id}/events")
 async def task_events(task_id: str):
-    """通过 SSE 持续返回任务历史步骤和实时进度。"""
+    """通过 SSE 持续返回任务历史步骤和实时进度（原生异步 Redis Pub/Sub，零线程池占用）。"""
     conn = connect()
     try:
         exists = conn.execute("SELECT 1 FROM tasks WHERE id = ?", (task_id,)).fetchone()
@@ -159,58 +189,41 @@ async def task_events(task_id: str):
             row = conn.execute(
                 "SELECT status FROM tasks WHERE id = ?", (checked_task_id,)
             ).fetchone()
-            # 这里原本硬编码了一份终态列表，和 cancellation.TERMINAL_STATUSES
-            # 是**同一份知识的两份拷贝** —— 加 BUDGET_EXCEEDED 时必然漏掉一处。
-            # 改成 import TERMINAL_STATUSES 用同一份常量（同族问题：加状态要 grep 所有快照）。
             return row is None or row[0] in TERMINAL_STATUSES
         finally:
             conn.close()
 
-    redis_client = get_redis_client()
-    def subscribe(channel):
-        pubsub = redis_client.pubsub()
-        pubsub.subscribe(channel)
-        return pubsub
-    
-
     return EventSourceResponse(event_stream(
         task_id,
-        load_history=load_history, 
-        subscribe=subscribe,
+        load_history=load_history,
+        subscribe=_subscribe_async,
         is_terminal=is_terminal,
     ))
 
 
 @app.get("/workflows/{workflow_id}/events")
 async def workflow_events(workflow_id: str):
-    """通过 SSE 推送 workflow 级进度：先发全量快照，再发实时事件。"""
-    # 快照 = 从库里折叠出的"当前全量状态"；实时事件只是变更通知
+    """通过 SSE 推送 workflow 级进度：先订阅再发全量快照，再发实时事件（原生异步 Redis）。"""
     store = SQLiteWorkflowStore(get_db_path())
     workflow = store.get_workflow(workflow_id)
     if workflow is None:
         raise HTTPException(status_code=404, detail="workflow 不存在")
-    
+
     def load_history(loaded_id):
         wf = store.get_workflow(loaded_id)
         tasks = store.list_node_tasks(loaded_id)  # 已按创建先后排序
         return build_snapshot(wf, tasks)  # 快照 = workflow 级"历史"
-    
+
     def is_terminal(checked_id):
         wf = store.get_workflow(checked_id)
         return wf is None or is_terminal_workflow(wf["status"])
-    
-    def subscribe(channel):
-        redis_client = get_redis_client()
-        pubsub = redis_client.pubsub()
-        pubsub.subscribe(channel)
-        return pubsub
-    
+
     return EventSourceResponse(event_stream(
         workflow_id,
         load_history=load_history,
-        subscribe=subscribe,
+        subscribe=_subscribe_async,
         is_terminal=is_terminal,
-        channel=workflow_channel(workflow_id)
+        channel=workflow_channel(workflow_id),
     ))
 
 
@@ -241,8 +254,11 @@ def submit_workflow(request: WorkflowSubmitRequest):
     planner = PlannerAgent(llm_client(), model=llm_model())
     store = SQLiteWorkflowStore(get_db_path())
     try:
-        return create_workflow_from_goal(request.goal, planner, store,
-                                         budget_usd=request.budget_usd)
+        created = create_workflow_from_goal(
+            request.goal, planner, store, budget_usd=request.budget_usd
+        )
+        notify_orchestrator_wake(reason=f"workflow_submitted:{created.get('workflow_id', '')}")
+        return created
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error))
 
@@ -268,8 +284,7 @@ def pending_approvals():
 def decide_approval_endpoint(approval_id: str, decision: ApprovalDecisionRequest):
     """人类做出审批决定：批准 -> 任务重新入队；拒绝 -> 任务终止 + workflow 失败。"""
     try:
-        # 注意 return：少了它接口会返回 null —— 单元测试抓不到，只有联调/前端能发现
-        return decide_and_enqueue(
+        result = decide_and_enqueue(
             approval_id,
             decision.approved,
             decision.comment,
@@ -277,6 +292,8 @@ def decide_approval_endpoint(approval_id: str, decision: ApprovalDecisionRequest
             db_path=get_db_path(),
             enqueue=lambda task_id: enqueue_task(task_id, client=get_redis_client()),
         )
+        notify_orchestrator_wake(reason=f"approval_decided:{approval_id}")
+        return result
     except ApprovalNotFoundError:
         raise HTTPException(status_code=404, detail="审批不存在")
     except ApprovalAlreadyDecidedError:
