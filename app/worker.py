@@ -28,11 +28,13 @@ class Worker:
         run_task: Callable[[dict], Any],
         queue_client: Any = None,
         on_error: Callable[[str, Exception], None] | None = None,
+        claim_task: Callable[[str], dict | None] | None = None,
     ):
         self.load_task = load_task
         self.run_task = run_task
         self.queue_client = queue_client
         self.on_error = on_error
+        self.claim_task = claim_task
         self.running = True
 
     def stop(self, signum=None, frame=None):
@@ -49,18 +51,29 @@ class Worker:
         task_id = dequeue_task(timeout=timeout, client=self.queue_client)
         if task_id is None:
             return False
-        task = self.load_task(task_id)
-        if task is None or task.get("status") != "PENDING":
-            # 静默丢弃是排查噩梦：任务提交返回 202、却永远不执行，
-            # 而所有日志里一个字都没有（2026-10-01 就这么被坑了半小时）。
-            # task 为 None 意味着"队列里有、库里没有" —— 几乎一定是
-            # 两个进程读的不是同一个库（DATABASE_PATH 配错/漏传）。
-            logger.warning("task_skipped", extra={
-                "task_id": task_id,
-                "reason": "not_found_in_db" if task is None
-                          else f"status={task.get('status')}",
-            })
-            return False
+        if self.claim_task is not None:
+            task = self.claim_task(task_id)
+            if task is None:
+                existing = self.load_task(task_id)
+                logger.warning("task_skipped", extra={
+                    "task_id": task_id,
+                    "reason": "not_found_in_db" if existing is None
+                              else f"status={existing.get('status')}",
+                })
+                return False
+        else:
+            task = self.load_task(task_id)
+            if task is None or task.get("status") != "PENDING":
+                # 静默丢弃是排查噩梦：任务提交返回 202、却永远不执行，
+                # 而所有日志里一个字都没有（2026-10-01 就这么被坑了半小时）。
+                # task 为 None 意味着"队列里有、库里没有" —— 几乎一定是
+                # 两个进程读的不是同一个库（DATABASE_PATH 配错/漏传）。
+                logger.warning("task_skipped", extra={
+                    "task_id": task_id,
+                    "reason": "not_found_in_db" if task is None
+                              else f"status={task.get('status')}",
+                })
+                return False
         # 最外层绑一次上下文：下面十几层函数的日志自动带上 task_id。这就是 contextvars
         # 存在的意义 —— 一处绑定、处处可用，不用把 task_id 穿过十几个函数签名。
         # 必须**离开**这个 with：worker 是长期进程，不清就会带着上一个任务的 task_id
@@ -134,6 +147,7 @@ def main() -> None:
         run_task=runtime.run_task,
         queue_client=redis_client,
         on_error=runtime.mark_failed,
+        claim_task=runtime.claim_task,
     )
     install_signal_handlers(worker)
     worker.run_forever()

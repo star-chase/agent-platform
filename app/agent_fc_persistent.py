@@ -130,6 +130,21 @@ class AgentFCPersistentExecutor:
             control_tools.append(READ_TOOL_OUTPUT_TOOL)
         return {"tools": selected + control_tools}
 
+    @staticmethod
+    def _parse_tool_args(raw_arguments: Any) -> tuple[dict[str, Any] | None, str | None]:
+        """安全解析模型输出的 tool_call.function.arguments；失败返回 fail-soft 错误文案。"""
+        if isinstance(raw_arguments, dict):
+            return raw_arguments, None
+        if raw_arguments is None or (isinstance(raw_arguments, str) and not raw_arguments.strip()):
+            return {}, None
+        try:
+            parsed = json.loads(raw_arguments)
+        except (TypeError, json.JSONDecodeError) as err:
+            return None, f"工具参数 JSON 解析失败: {err}。请修正为合法 JSON 对象后重试。"
+        if not isinstance(parsed, dict):
+            return None, "工具参数必须是 JSON 对象，请修正后重试。"
+        return parsed, None
+
     def _call_tool(self, tool_name: str, tool_args: dict) -> str:
         """执行工具调用"""
         if tool_name == "read_tool_output":
@@ -495,15 +510,30 @@ class AgentFCPersistentExecutor:
         # 漏记的后果是成本少算，而"少算"比"算错"更危险（预算防线永远不触发）。
 
         # ---- 情况 0：Agent 主动请求人工审批（阶段 6-D 动态审批）----
-        # 这一轮不按普通工具调用处理：request_human_approval 没有实现、也不该有返回值，
-        # 它表达的是"停下来等人类"。所以这里存一条 approval_request step 就返回。
+        # 扫描整批 tool_calls（不能只看 tool_calls[0]）：若模型同轮混排普通工具与
+        # request_human_approval，按 fail-closed 原则先挂起审批，绝不绕过审批先执行副作用工具。
         # 注意**不存 llm_message、也不回传 tool_result**：留下悬空的 tool_call 会让
         # 下次 resume 重建 messages 时违反"每个 tool_call 必须有配对 tool_result"（思考题 8）。
-        if message.tool_calls and message.tool_calls[0].function.name == "request_human_approval":
-            tool_call = message.tool_calls[0]
-            tool_args = json.loads(tool_call.function.arguments)
-            reason = tool_args.get("reason", "无理由")
-            proposed_action = tool_args.get("proposed_action", "无拟执行动作")
+        approval_call = next(
+            (tc for tc in (message.tool_calls or []) if tc.function.name == "request_human_approval"),
+            None,
+        )
+        if approval_call is not None:
+            parsed_args, parse_err = self._parse_tool_args(approval_call.function.arguments)
+            tool_args = (
+                parsed_args
+                if parsed_args is not None
+                else {"_raw_arguments": str(approval_call.function.arguments)}
+            )
+            reason = tool_args.get("reason") or (
+                f"参数解析异常（{parse_err}）" if parse_err else "无理由"
+            )
+            proposed_action = tool_args.get("proposed_action") or "无拟执行动作"
+            sibling_tools = [
+                tc.function.name for tc in message.tool_calls if tc is not approval_call
+            ]
+            if sibling_tools:
+                proposed_action = f"{proposed_action}（同轮待确认工具：{', '.join(sibling_tools)}）"
 
             if not self.request_approval:
                 raise RuntimeError(
@@ -550,8 +580,13 @@ class AgentFCPersistentExecutor:
             tool_names, tool_args_list, observations = [], [], []
             for tool_idx, tool_call in enumerate(message.tool_calls):
                 tool_name = tool_call.function.name
-                tool_args = json.loads(tool_call.function.arguments)
-                observation = self._call_tool(tool_name, tool_args)
+                parsed_args, parse_err = self._parse_tool_args(tool_call.function.arguments)
+                if parse_err is not None:
+                    tool_args = {"_raw_arguments": str(tool_call.function.arguments)}
+                    observation = f"错误：{parse_err}"
+                else:
+                    tool_args = parsed_args or {}
+                    observation = self._call_tool(tool_name, tool_args)
 
                 tool_names.append(tool_name)
                 tool_args_list.append(tool_args)

@@ -43,6 +43,34 @@ class PersistentTaskRuntime:
         finally:
             conn.close()
 
+    def claim_task(self, task_id: str) -> dict[str, Any] | None:
+        """原子 CAS 抢占任务：仅当 status 仍为 PENDING 时置为 RUNNING 并返回任务行。
+
+        消除「先 SELECT 判 PENDING、再在执行器里 UPDATE RUNNING」的 TOCTOU 竞态：
+        当孤儿补偿重投或队列出现重复消息时，多个 worker 并发抢同一个 task_id，
+        数据库行锁/写锁保证至多一个 worker 的 rowcount == 1。
+        """
+        conn = connect_db(self.db_path, row_factory=True)
+        try:
+            cur = conn.execute(
+                "UPDATE tasks SET status = 'RUNNING', "
+                "started_at = COALESCE(started_at, ?), "
+                "updated_at = datetime('now') "
+                "WHERE id = ? AND status = 'PENDING'",
+                (utc_now_ms(), task_id),
+            )
+            conn.commit()
+            if cur.rowcount != 1:
+                return None
+            row = conn.execute(
+                "SELECT id, workflow_id, node_id, question, status, max_iterations "
+                "FROM tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
     def mark_failed(self, task_id: str, error: Exception) -> None:
         """任务异常退出时的兜底：把还在 PENDING/RUNNING 的任务标记为 FAILED。
 

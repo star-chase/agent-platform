@@ -105,10 +105,19 @@ export interface SseSubscriptionOptions {
   maxRetries?: number;
 }
 
+export const WORKFLOW_SSE_EVENT_TYPES = [
+  "workflow_state",
+  "node_state",
+  "node_dispatched",
+  "node_waiting_approval",
+  "node_finished",
+  "workflow_finished",
+] as const;
+
 /**
  * 健壮的 Workflow SSE 订阅：
- * - 后端采用「先订阅 Redis、再吐全量 DB 快照、再推增量事件」防丢机制；
- * - 前端配合指数退避自动重连（1s -> 2s -> 4s -> 8s）与主动清理，终态自动关闭不再重连。
+ * - 后端采用「先订阅 Redis、再吐全量 DB 快照、再推增量事件」防丢机制，并通过具名 `event:` 字段推送；
+ * - 前端显式监听所有具名事件（并保留 onmessage 兜底），配合指数退避自动重连（1s -> 2s -> 4s -> 8s）与终态自动关闭。
  */
 export function subscribeWorkflowEvents({
   workflowId,
@@ -136,6 +145,28 @@ export function subscribeWorkflowEvents({
     }
   };
 
+  const handleMessage = (msg: MessageEvent<string>) => {
+    if (disposed || !msg.data) return;
+    try {
+      const parsed = JSON.parse(msg.data) as WorkflowSseEvent;
+      const event: WorkflowSseEvent = parsed.type
+        ? parsed
+        : { ...parsed, type: msg.type || "message" };
+      onEvent(event);
+      if (
+        event.type === "workflow_finished" ||
+        (event.type === "workflow_state" &&
+          (event.status === "COMPLETED" || event.status === "FAILED"))
+      ) {
+        terminalReached = true;
+        closeSource();
+        onStateChange("closed");
+      }
+    } catch {
+      // ignore non-json heartbeat frames
+    }
+  };
+
   const connect = () => {
     if (disposed || terminalReached) return;
     closeSource();
@@ -150,24 +181,11 @@ export function subscribeWorkflowEvents({
       onStateChange("live");
     };
 
-    es.onmessage = (msg) => {
-      if (disposed || !msg.data) return;
-      try {
-        const parsed = JSON.parse(msg.data) as WorkflowSseEvent;
-        onEvent(parsed);
-        if (
-          parsed.type === "workflow_finished" ||
-          (parsed.type === "workflow_state" &&
-            (parsed.status === "COMPLETED" || parsed.status === "FAILED"))
-        ) {
-          terminalReached = true;
-          closeSource();
-          onStateChange("closed");
-        }
-      } catch {
-        // ignore non-json heartbeat frames
-      }
-    };
+    // 浏览器 EventSource 规范：具名 SSE（带 `event: xxx`）不会触发 onmessage，必须逐一 addEventListener
+    es.onmessage = handleMessage;
+    for (const eventType of WORKFLOW_SSE_EVENT_TYPES) {
+      es.addEventListener(eventType, handleMessage as EventListener);
+    }
 
     es.onerror = () => {
       closeSource();
