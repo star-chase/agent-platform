@@ -11,7 +11,7 @@ Redis Pub/Sub 不保存历史，新订阅者只靠实时事件会看到一片空
 
 from typing import Any
 
-TERMINAL_WORKFLOW_STATUSES = frozenset({"COMPLETED", "FAILED"})
+TERMINAL_WORKFLOW_STATUSES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
 
 
 def is_terminal_workflow(status: str | None) -> bool:

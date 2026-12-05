@@ -9,6 +9,7 @@ import pytest
 
 from app.dag import DAG
 from app.workflow_runner import (
+    CANCELLED,
     COMPLETED,
     DISPATCHED,
     FAILED,
@@ -51,6 +52,7 @@ class FakeStore:
         """
         completed, failed, dispatched, outputs, attempts = set(), set(), set(), {}, {}
         fatal: set[str] = set()
+        cancelled: set[str] = set()
         for task in self.tasks:
             node_id = task["node_id"]
             if not node_id:
@@ -61,32 +63,51 @@ class FakeStore:
                 completed.add(node_id)
                 failed.discard(node_id)
                 fatal.discard(node_id)
+                cancelled.discard(node_id)
                 if task["answer"]:
                     outputs[node_id] = task["answer"]
             elif task["status"] == "FAILED":
                 failed.add(node_id)
                 completed.discard(node_id)
                 fatal.discard(node_id)
+                cancelled.discard(node_id)
                 outputs.pop(node_id, None)
             elif task["status"] == "BUDGET_EXCEEDED":
                 # 阶段 7-A-2：确定性失败，单独成 fatal —— 混进 failed 会被当成"还有额度"
                 fatal.add(node_id)
                 completed.discard(node_id)
                 failed.discard(node_id)
+                cancelled.discard(node_id)
+                outputs.pop(node_id, None)
+            elif task["status"] == "CANCELLED":
+                cancelled.add(node_id)
+                completed.discard(node_id)
+                failed.discard(node_id)
+                fatal.discard(node_id)
                 outputs.pop(node_id, None)
             else:
                 completed.discard(node_id)
                 failed.discard(node_id)
                 fatal.discard(node_id)
+                cancelled.discard(node_id)
                 outputs.pop(node_id, None)
         return {
             "completed": completed,
             "failed": failed,
             "fatal": fatal,
+            "cancelled": cancelled,
             "dispatched": dispatched,
             "outputs": outputs,
             "attempts": attempts,
         }
+
+    def cancel_pending_tasks(self, workflow_id):
+        count = 0
+        for task in self.tasks:
+            if task["status"] == "PENDING":
+                task["status"] = "CANCELLED"
+                count += 1
+        return count
 
     def create_node_task(
         self, workflow_id, node_id, question, depends_on,
@@ -127,6 +148,9 @@ class FakeStore:
 
     def fail(self, node_id):
         self.task_for(node_id)["status"] = "FAILED"
+
+    def cancel(self, node_id):
+        self.task_for(node_id)["status"] = "CANCELLED"
 
 
 def make_scheduler(store, **kwargs):

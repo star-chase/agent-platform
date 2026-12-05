@@ -10,8 +10,8 @@ RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
 RUN pnpm build
 
-# Stage 2 (runtime): python:3.14-slim 而不是 alpine —— openai/psycopg 均有 manylinux wheel。
-FROM python:3.14-slim
+# Stage 2 (runtime): python:3.12-slim 而不是 alpine —— openai/psycopg 均有 manylinux wheel，且与 README/CI 版本一致。
+FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

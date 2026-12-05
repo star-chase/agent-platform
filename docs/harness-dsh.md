@@ -50,7 +50,7 @@ DSH 的工具管线在 `docs/tool-execution-pipeline.md`。`tool/call` 先于执
 
 DSH 的事实来源是 append-only session log（`docs/architecture.md` Session log，`docs/subsystems/session.md`）。模型看见的历史、fork、resume、计费都从这份日志投影。`assistant/message` 带上产生它的那条压缩流；失败但已结束的尝试记 `assistant/attempt`，不进模型历史。进程在落盘前死掉，这次尝试就没有持久记录。压缩用 surface replace，不改已经写下的事件。
 
-平台的事实来源是 SQLite。`app/workflow_store.py` 存 workflow、node、task；`app/recovery.py` 做两件不同的事：`RUNNING` 超过阈值标 `FAILED`（worker 死了，调度器不会重派），`PENDING` 丢了 Redis 消息则重新入队（worker 取到后先看状态，不是 `PENDING` 就跳过，所以重投不会执行两次）。事件总线 `app/events.py` 只负责通知前端，不是模型上下文。
+平台的事实来源是 SQLite。`app/workflow_store.py` 存 workflow、node、task；`app/recovery.py` 做两件不同的事：`RUNNING` 租约过期或超时通过条件 UPDATE（校验 `status = 'RUNNING'` + 过期条件与 `rowcount`）标 `FAILED`（worker 死了，调度器不会重派），`PENDING` 丢了 Redis 消息则重新入队（worker 取到后通过条件 UPDATE `WHERE id = ? AND status = 'PENDING'` 加 `rowcount == 1` 原子抢占，抢不到就跳过，所以重投不会执行两次）。事件总线 `app/events.py` 只负责通知前端，不是模型上下文。
 
 判断：**相同点是都能从持久状态恢复；不同点是 DSH 能重放任意一次模型请求，平台能恢复 DAG 和多 worker。** 不要把业务表改成 JSONL。表已经能回答「这个节点为什么重跑」，日志回答不了调度问题。
 

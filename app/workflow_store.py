@@ -182,6 +182,8 @@ class SQLiteWorkflowStore:
             failed:     最新一次尝试是 FAILED 的节点 id 集合
             fatal:      （7-A-2）最新一次尝试是 BUDGET_EXCEEDED 的节点 id 集合。
                         **确定性失败**：调度器见到就必须判死 workflow，不能重派
+            cancelled:  最新一次尝试是 CANCELLED 的节点 id 集合。
+                        任一节点被取消 -> 调度器将整条 workflow 标为 CANCELLED 并取消其余 PENDING 节点
             dispatched: 已经建过 task 行的节点 id 集合（含所有状态）
             outputs:    {节点 id: answer}，只含最新一次尝试 COMPLETED 且有 answer 的
             attempts:   {节点 id: 已创建的 task 行数}，节点级重试（5-G）要用它
@@ -205,6 +207,7 @@ class SQLiteWorkflowStore:
             conn.close()
         completed, failed, dispatched, outputs, attempts = set(), set(), set(), {}, {}
         fatal: set[str] = set()          # 7-A-2：BUDGET_EXCEEDED 的节点
+        cancelled: set[str] = set()      # 节点被取消 -> 取消整条 workflow
         for row in rows:
             if row["node_id"] is None:
                 continue
@@ -215,13 +218,15 @@ class SQLiteWorkflowStore:
             if row["status"] == "COMPLETED":
                 completed.add(node_id)
                 failed.discard(node_id)
-                fatal.discard(node_id)      # 7-A-2：三个集合都要互斥，见下面注释
+                fatal.discard(node_id)      # 7-A-2：四个集合都要互斥，见下面注释
+                cancelled.discard(node_id)
                 if row["answer"]:
                     outputs[node_id] = row["answer"]
             elif row["status"] == "FAILED":
                 failed.add(node_id)
                 completed.discard(node_id)
                 fatal.discard(node_id)
+                cancelled.discard(node_id)
                 outputs.pop(node_id, None)
             elif row["status"] == "BUDGET_EXCEEDED":
                 # 7-A-2：确定性失败，单独成 fatal。
@@ -230,25 +235,49 @@ class SQLiteWorkflowStore:
                 fatal.add(node_id)
                 completed.discard(node_id)
                 failed.discard(node_id)
+                cancelled.discard(node_id)
                 outputs.pop(node_id, None)
-            else:
-                # "最新一次尝试说了算"这条不变式对**三个**集合都要成立：
-                # 每个分支都得把另外两个清掉，否则同一个节点会同时出现在两个集合里 ——
-                # 5-G 就是被这个坑过（既在 completed 又在 failed，调度器把跑成功的
-                # workflow 判成失败）。漏掉 fatal.discard 会重现同一个 bug：
-                # 先超支、后来（人类调高预算后）跑成功的节点，会把整条流水线判死。
+            elif row["status"] == "CANCELLED":
+                cancelled.add(node_id)
                 completed.discard(node_id)
                 failed.discard(node_id)
                 fatal.discard(node_id)
+                outputs.pop(node_id, None)
+            else:
+                # "最新一次尝试说了算"这条不变式对**四个**集合都要成立：
+                # 每个分支都得把另外三个清掉，否则同一个节点会同时出现在两个集合里 ——
+                # 5-G 就是被这个坑过（既在 completed 又在 failed，调度器把跑成功的
+                # workflow 判成失败）。漏掉 fatal/cancelled.discard 会重现同一个 bug。
+                completed.discard(node_id)
+                failed.discard(node_id)
+                fatal.discard(node_id)
+                cancelled.discard(node_id)
                 outputs.pop(node_id, None)
         return {
             "completed": completed,
             "failed": failed,
             "fatal": fatal,
+            "cancelled": cancelled,
             "dispatched": dispatched,
             "outputs": outputs,
             "attempts": attempts,
         }
+
+    def cancel_pending_tasks(self, workflow_id: str) -> int:
+        """把该 workflow 下仍处于 PENDING 的子任务一并取消，返回受影响行数。"""
+        conn = self._connect()
+        try:
+            cur = conn.execute(
+                "UPDATE tasks SET status = 'CANCELLED', "
+                "answer = COALESCE(answer, '所属 workflow 已取消'), "
+                "updated_at = datetime('now') "
+                "WHERE workflow_id = ? AND status = 'PENDING'",
+                (workflow_id,),
+            )
+            conn.commit()
+            return cur.rowcount
+        finally:
+            conn.close()
 
     def list_recent(self, limit: int = 20) -> list[dict[str, Any]]:
         """返回最近的 workflow 摘要，供首页列表使用。

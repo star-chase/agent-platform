@@ -40,7 +40,7 @@ class AgentFCPersistentExecutor:
         max_tool_output_chars: int | None = None,
         context_char_budget: int | None = None,
         compaction_trigger_ratio: float | None = None,
-        compaction_summarizer: Callable[[str], str] | None = None,
+        compaction_summarizer: Callable[[str], Any] | None = None,
     ):
         self.llm_client = llm_client
         self.model = model
@@ -198,10 +198,49 @@ class AgentFCPersistentExecutor:
         finally:
             conn.close()
 
+    @classmethod
+    def _extract_custom_compaction_result(cls, raw_result: Any) -> tuple[str, tuple[int, int, int]]:
+        """解析自定义 compaction_summarizer 的返回值并提取可选 token 用量。
+
+        支持三种返回形式：
+        1. `str`：仅摘要文本，不含用量（记 0）；
+        2. `(summary_text, usage)` 二元组：usage 可为 `(in, out)`、`(in, out, cached)`、
+           dict（`input_tokens`/`prompt_tokens` 等）或带 `.usage` 的对象；
+        3. LLM 响应对象（带 `.choices` 与 `.usage`）：提取首条文本与用量。
+        """
+        if isinstance(raw_result, tuple) and len(raw_result) == 2:
+            summary_text, usage_obj = raw_result
+            text = str(summary_text or "").strip()
+            if isinstance(usage_obj, tuple):
+                in_tok = int(usage_obj[0]) if len(usage_obj) > 0 else 0
+                out_tok = int(usage_obj[1]) if len(usage_obj) > 1 else 0
+                cached_tok = int(usage_obj[2]) if len(usage_obj) > 2 else 0
+                return text, (in_tok, out_tok, max(0, min(cached_tok, in_tok)))
+            if isinstance(usage_obj, dict):
+                in_tok = int(usage_obj.get("input_tokens", usage_obj.get("prompt_tokens", 0)) or 0)
+                out_tok = int(usage_obj.get("output_tokens", usage_obj.get("completion_tokens", 0)) or 0)
+                cached_tok = int(
+                    usage_obj.get("cached_input_tokens", usage_obj.get("prompt_cache_hit_tokens", 0)) or 0
+                )
+                return text, (in_tok, out_tok, max(0, min(cached_tok, in_tok)))
+            if hasattr(usage_obj, "usage"):
+                return text, cls._extract_usage_detail(usage_obj)
+            if hasattr(usage_obj, "prompt_tokens") or hasattr(usage_obj, "completion_tokens"):
+                fake_resp = type("_Resp", (), {"usage": usage_obj})()
+                return text, cls._extract_usage_detail(fake_resp)
+            return text, (0, 0, 0)
+        if hasattr(raw_result, "choices"):
+            text = (raw_result.choices[0].message.content or "").strip()
+            return text, cls._extract_usage_detail(raw_result)
+        return str(raw_result or "").strip(), (0, 0, 0)
+
     def _summarize_for_compaction(self, transcript: str) -> str:
-        """调用当前 LLM 生成早期历史摘要并记录 token 成本；异常由调用方回退确定性摘要。"""
+        """调用摘要器生成早期历史摘要并记录 token 成本；异常由调用方回退确定性摘要。"""
         if self.compaction_summarizer is not None:
-            return self.compaction_summarizer(transcript)
+            raw_result = self.compaction_summarizer(transcript)
+            summary_text, (in_tok, out_tok, cached_tok) = self._extract_custom_compaction_result(raw_result)
+            self._record_compaction_usage(in_tok, out_tok, cached_tok)
+            return summary_text
         response = self.llm_client.chat.completions.create(
             model=self.model,
             messages=[
@@ -443,22 +482,40 @@ class AgentFCPersistentExecutor:
         return None
    
 
-    def run(self, user_input: str, task_id: str | None = None) -> Dict[str, Any]:
-        """运行 Function Calling 版 Agent 循环（带持久化）"""
+    def run(self, user_input: str, task_id: str | None = None, *, claimed: bool = False) -> Dict[str, Any]:
+        """运行 Function Calling 版 Agent 循环（带持久化）。
+
+        Args:
+            task_id: 复用已有任务行 ID；为 None 时自动新建 RUNNING 任务。
+            claimed: 调用方是否已通过 `claim_task` 原子抢占该任务（Worker 路径为 True）。
+                当 `task_id` 非空且 `claimed=False` 时，本方法执行条件 UPDATE + rowcount 校验，
+                未抢到则直接跳过，防止重复执行。
+        """
         if task_id is None:
             self.task_id = self._create_task(user_input)
         else:
             self.task_id = task_id
-            conn = self._get_connection()
-            try:
-                conn.execute(
-                    "UPDATE tasks SET status = 'RUNNING', updated_at = datetime('now') "
-                    "WHERE id = ? AND status = 'PENDING'",
-                    (task_id,),
-                )
-                conn.commit()
-            finally:
-                conn.close()
+            if not claimed:
+                conn = self._get_connection()
+                try:
+                    cur = conn.execute(
+                        "UPDATE tasks SET status = 'RUNNING', updated_at = datetime('now') "
+                        "WHERE id = ? AND status = 'PENDING'",
+                        (task_id,),
+                    )
+                    conn.commit()
+                    if cur.rowcount != 1:
+                        return {
+                            "success": False,
+                            "task_id": task_id,
+                            "status": "SKIPPED",
+                            "answer": "任务已被其他执行器抢占或不在 PENDING 状态",
+                            "trajectory": self.trajectory,
+                            "iterations": 0,
+                            "skipped": True,
+                        }
+                finally:
+                    conn.close()
 
         system_prompt = self._build_system_prompt()
         messages = [{"role": "user", "content": user_input}]
@@ -769,11 +826,14 @@ class AgentFCPersistentExecutor:
             "forced_final_answer": True,
         }
 
-    def resume(self, task_id: str) -> Dict[str, Any]:
+    def resume(self, task_id: str, *, claimed: bool = False) -> Dict[str, Any]:
         """断点续跑：从数据库恢复任务并继续执行（方案 A：重建完整 messages）
 
         Args:
             task_id: 要恢复的任务 ID
+            claimed: 调用方（如 Worker）是否已通过 `claim_task` 原子抢占该任务。
+                为 False 时，仅允许对 FAILED、审批通过后的 PENDING，或租约已过期的 RUNNING
+                执行条件 UPDATE 并校验 rowcount == 1，避免抢走正在活跃执行的任务。
 
         Returns:
             执行结果
@@ -841,6 +901,7 @@ class AgentFCPersistentExecutor:
 
         # 记录真正成功恢复的 iteration，不能用 completed_steps 的长度代替。
         restored_iterations = []
+        restored_trajectory: List[Dict[str, Any]] = []
 
         for step in completed_steps:
             iteration, step_type, tool_name, tool_args_json, observation, llm_message_json = step
@@ -875,14 +936,13 @@ class AgentFCPersistentExecutor:
                         "role": "user",
                         "content": f"【人工审批】状态未知。请检查审批记录。"
                     })
-                self.trajectory.append({
+                restored_trajectory.append({
                     "iteration": iteration,
                     "type": step_type,
                     "tool_name": tool_name,
                     "tool_args": tool_args,
                     "observation": observation
                 })
-                self._notify_step(self.trajectory[-1])
                 restored_iterations.append(iteration)
                 continue
 
@@ -949,29 +1009,53 @@ class AgentFCPersistentExecutor:
 
                 # 恢复 trajectory
                 tool_args = json.loads(tool_args_json) if tool_args_json else {}
-                self.trajectory.append({
+                restored_trajectory.append({
                     "iteration": iteration,
                     "type": step_type,
                     "tool_name": tool_name,
                     "tool_args": tool_args,
                     "observation": observation
                 })
-                self._notify_step(self.trajectory[-1])
 
                 restored_iterations.append(iteration)
 
-        # 4. 从下一个 iteration 继续执行
+        # 4. 条件抢占任务为 RUNNING（调用方未提前 claim_task 时）：
+        #    只允许续跑 FAILED、审批通过后的 PENDING，或租约已过期的 RUNNING；
+        #    正在被其他执行器活跃持有的 RUNNING 任务绝不能被抢走。
+        if not claimed:
+            conn = self._get_connection()
+            try:
+                cur = conn.execute(
+                    "UPDATE tasks "
+                    "SET status = 'RUNNING', lease_owner = NULL, lease_expires_at = NULL, "
+                    "updated_at = datetime('now') "
+                    "WHERE id = ? AND ("
+                    "  status IN ('FAILED', 'PENDING') "
+                    "  OR (status = 'RUNNING' AND lease_expires_at IS NOT NULL AND lease_expires_at < datetime('now'))"
+                    ")",
+                    (task_id,),
+                )
+                conn.commit()
+                if cur.rowcount != 1:
+                    return {
+                        "success": False,
+                        "status": "SKIPPED",
+                        "task_id": task_id,
+                        "error": "任务正在被其他执行器运行或当前状态不允许续跑",
+                        "trajectory": [],
+                        "iterations": 0,
+                        "skipped": True,
+                    }
+            finally:
+                conn.close()
+
+        for item in restored_trajectory:
+            self.trajectory.append(item)
+            self._notify_step(item)
+
         # start_iteration 是 range() 使用的零基起点。
         start_iteration = max(restored_iterations, default=0)
         print(f"📍 从第 {start_iteration + 1} 轮继续（已完成 {len(completed_steps)} 步，messages 已重建）...")
-
-        # 更新任务状态为 RUNNING
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        # 阶段 6-D 提示：审批批准后任务是 PENDING —— 下面这条 UPDATE 的条件匹配得上吗？
-        cursor.execute("UPDATE tasks SET status = 'RUNNING' WHERE id = ? AND status IN ('FAILED', 'RUNNING','PENDING')", (task_id,))
-        conn.commit()
-        conn.close()
 
         # 5. 继续循环
         try:

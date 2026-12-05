@@ -39,25 +39,31 @@ def recover_stale_tasks(db_path: str | None = None, timeout_minutes: int | None 
             ")",
             (f"-{minutes} minutes",),
         ).fetchall()
-        task_ids = [row[0] for row in rows]
-        if rows:
-            updates = [
-                (
-                    "Worker 租约已过期（进程失联），任务已被回收"
-                    if row[1] is not None
-                    else f"任务卡在 RUNNING 超过 {minutes} 分钟，已被回收",
-                    row[0],
+        recovered: list[str] = []
+        for row in rows:
+            task_id = row[0]
+            has_lease = row[1] is not None
+            if has_lease:
+                cur = conn.execute(
+                    "UPDATE tasks SET status = 'FAILED', answer = ?, "
+                    "lease_owner = NULL, lease_expires_at = NULL, updated_at = datetime('now') "
+                    "WHERE id = ? AND status = 'RUNNING' "
+                    "AND lease_expires_at IS NOT NULL AND lease_expires_at < datetime('now')",
+                    ("Worker 租约已过期（进程失联），任务已被回收", task_id),
                 )
-                for row in rows
-            ]
-            conn.executemany(
-                "UPDATE tasks SET status = 'FAILED', answer = ?, "
-                "lease_owner = NULL, lease_expires_at = NULL, updated_at = datetime('now') "
-                "WHERE id = ?",
-                updates,
-            )
+            else:
+                cur = conn.execute(
+                    "UPDATE tasks SET status = 'FAILED', answer = ?, "
+                    "lease_owner = NULL, lease_expires_at = NULL, updated_at = datetime('now') "
+                    "WHERE id = ? AND status = 'RUNNING' "
+                    "AND lease_expires_at IS NULL AND updated_at < datetime('now', ?)",
+                    (f"任务卡在 RUNNING 超过 {minutes} 分钟，已被回收", task_id, f"-{minutes} minutes"),
+                )
+            if cur.rowcount == 1:
+                recovered.append(task_id)
+        if recovered:
             conn.commit()
-        return task_ids
+        return recovered
     finally:
         conn.close()
 
@@ -74,8 +80,9 @@ def recover_orphan_pending_tasks(
     调度器不会再派发它们 —— 整条流水线永久停在 RUNNING。
     `recover_stale_tasks` 只处理卡在 RUNNING 的任务，覆盖不到这条路径。
 
-    为什么安全：worker 取到消息后**先查状态**，不是 PENDING 就跳过（app/worker.py 的
-    task_skipped）。所以重复入队最多是白跑一次 BRPOP，不会重复执行同一个任务。
+    为什么安全：worker 取到消息后通过条件 UPDATE（`WHERE id = ? AND status = 'PENDING'`）
+    加 `rowcount == 1` 原子抢占（`app/worker_runtime.py` 的 `claim_task`），抢不到就记录
+    `task_skipped` 跳过。所以重复入队最多是白跑一次 BRPOP，不会重复执行同一个任务。
 
     Args:
         older_than_seconds: 只重投"比这个时间更老"的 PENDING 任务，避免和刚入队、

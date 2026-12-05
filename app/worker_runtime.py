@@ -39,11 +39,12 @@ class PersistentTaskRuntime:
         )
 
     def load_task(self, task_id: str) -> dict[str, Any] | None:
-        """从数据库读取队列任务。"""
+        """从数据库读取队列任务（含租约持有者与到期时间，供 should_stop 校验）。"""
         conn = connect_db(self.db_path, row_factory=True)
         try:
             row = conn.execute(
-                "SELECT id, workflow_id, node_id, question, status, max_iterations "
+                "SELECT id, workflow_id, node_id, question, status, max_iterations, "
+                "lease_owner, lease_expires_at "
                 "FROM tasks WHERE id = ?",
                 (task_id,),
             ).fetchone()
@@ -68,7 +69,8 @@ class PersistentTaskRuntime:
             if cur.rowcount != 1:
                 return None
             row = conn.execute(
-                "SELECT id, workflow_id, node_id, question, status, max_iterations "
+                "SELECT id, workflow_id, node_id, question, status, max_iterations, "
+                "lease_owner, lease_expires_at "
                 "FROM tasks WHERE id = ?",
                 (task_id,),
             ).fetchone()
@@ -130,9 +132,11 @@ class PersistentTaskRuntime:
         conn = connect_db(self.db_path)
         try:
             conn.execute(
-                "UPDATE tasks SET status = 'FAILED', answer = ?, updated_at = datetime('now') "
-                "WHERE id = ? AND status IN ('PENDING', 'RUNNING')",
-                (f"执行出错: {error}", task_id),
+                "UPDATE tasks SET status = 'FAILED', answer = ?, "
+                "lease_owner = NULL, lease_expires_at = NULL, updated_at = datetime('now') "
+                "WHERE id = ? AND status IN ('PENDING', 'RUNNING') "
+                "AND (lease_owner IS NULL OR lease_owner = ?)",
+                (f"执行出错: {error}", task_id, self.worker_id),
             )
             conn.commit()
         finally:
@@ -169,8 +173,16 @@ class PersistentTaskRuntime:
         return task["status"] if task else None
 
     def should_stop(self, task_id: str) -> bool:
-        """取消或任务消失时，在 Agent 安全点停止。"""
-        return self.get_status(task_id) in {None, "CANCELLED"}
+        """任务消失、状态不再为 RUNNING（如被取消或租约过期被回收为 FAILED），
+        或租约已被其他 Worker 接管时，在 Agent 安全点立即停止，避免旧 Worker 继续烧 token。
+        """
+        task = self.load_task(task_id)
+        if task is None or task.get("status") != "RUNNING":
+            return True
+        lease_owner = task.get("lease_owner")
+        if lease_owner is not None and lease_owner != self.worker_id:
+            return True
+        return False
 
     def _has_steps(self, task_id: str) -> bool:
         """这个任务是否已经有执行记录（= 它是续跑，不是第一次跑）。
@@ -208,12 +220,15 @@ class PersistentTaskRuntime:
         """记下这次尝试结束的时刻。放在 finally 里：崩了也要留下结束时间。
 
         不记的后果是 trace 上这一段的耗时显示为"未知"，而"未知"恰恰出现在
-        你最需要它的那次（失败的那次）。
+        你最需要它的那次（失败的那次）。仅在当前 Worker 仍持有租约或租约为空时写入，
+        避免失去租约的旧 Worker 覆盖新接管者的 finished_at。
         """
         conn = connect_db(self.db_path)
         try:
             conn.execute(
-                "UPDATE tasks SET finished_at = ? WHERE id = ?", (utc_now_ms(), task_id)
+                "UPDATE tasks SET finished_at = ? "
+                "WHERE id = ? AND (lease_owner = ? OR (lease_owner IS NULL AND finished_at IS NULL))",
+                (utc_now_ms(), task_id, self.worker_id),
             )
             conn.commit()
         finally:
@@ -260,21 +275,21 @@ class PersistentTaskRuntime:
             )
 
             # 已经有执行记录 = 续跑（审批批准后重新入队 / 失败重试），必须 resume：
-            # run() 会从 iteration 1 重新写 step，直接撞 UNIQUE(task_id, iteration)
+            # run() 会从 iteration 1 重新写 step，直接撞 UNIQUE(task_id, iteration)。
+            # 调用方（Worker）已在入口通过 claim_task 原子抢占并置为 RUNNING，因此传 claimed=True。
             self._mark_task_started(task_id)
             hb_stop, hb_thread = self._start_heartbeat(task_id)
             try:
                 if self._has_steps(task_id):
-                    result = executor.resume(task_id)
+                    result = executor.resume(task_id, claimed=True)
                 else:
-                    result = executor.run(task["question"], task_id=task_id)
+                    result = executor.run(task["question"], task_id=task_id, claimed=True)
             finally:
                 hb_stop.set()
                 hb_thread.join(timeout=1.0)
-                self._clear_lease(task_id)
-                # finally 而不是"跑完再记"：异常路径同样要留下结束时间，
-                # 否则 trace 上恰好是"失败的那次"没有耗时 —— 最需要它的时候没有。
+                # 先记结束时间再清租约，保证 _mark_task_finished 的 lease_owner 校验命中
                 self._mark_task_finished(task_id)
+                self._clear_lease(task_id)
 
             status = self.get_status(task_id)
             logger.info("task_completed", extra={"status": status})

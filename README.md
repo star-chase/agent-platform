@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.12%2B-3776ab)](requirements.txt)
-[![Tests](https://img.shields.io/badge/tests-300%20passed-2ea043)](tests)
+[![Tests](https://img.shields.io/badge/tests-310%20passed-2ea043)](tests)
 [![Evals](https://img.shields.io/badge/evals-24%20scenarios-7c3aed)](evals)
 
 ---
@@ -86,13 +86,13 @@ curl -X POST localhost:8000/workflows -H 'Content-Type: application/json' \
   -d '{"goal":"分别查一下北京和上海的人口，写一段对比总结","budget_usd":0.05}'
 ```
 
-测试：`python -m pytest tests/ -q` → **300 passed**（不需要网络、不需要数据库、不需要 Redis）。
+测试：`python -m pytest tests/ -q` → **310 passed**（不需要网络、不需要数据库、不需要 Redis）。
 
 场景评测：`python -m evals.run_evals --check` → **24/24 场景通过**（同样离线可跑，覆盖计划校验 / 调度终态 / 治理 / 成本四类场景，报告见 `evals/report.md`）；Single-Agent vs Multi-Agent 同预算对照实验见 `evals/compare-report.md`；上下文截断回读、KV-Cache 前缀保护与配对安全压缩见 `app/context_compaction.py` 与 `docs/harness-dsh.md`。
 
 ### 前端可视化工作台（React 19 + TypeScript + React Flow）
 
-源码位于 `frontend/`，`Dockerfile` 采用 `node:22-slim → python:3.14-slim` **真双阶段构建**自动编译输出至 `web/`，由 FastAPI 同源托管在 `/`（免 CORS，杜绝容器打包旧产物）：
+源码位于 `frontend/`，`Dockerfile` 采用 `node:22-slim → python:3.12-slim` **真双阶段构建**自动编译输出至 `web/`，由 FastAPI 同源托管在 `/`（免 CORS，杜绝容器打包旧产物）：
 
 - **DAG 实时拓扑视图**（React Flow）：按依赖自动分层展示节点角色、重试次数、关键路径高亮与实时状态流转；点击节点展开右侧步骤抽屉（工具入参/出参、截断回读标记、协作取消任务）；
 - **SSE 健壮订阅**：显式 `addEventListener` 订阅全部具名事件（对接后端原生 `redis.asyncio` 「先订阅再吐快照」事件流），支持指数退避自动重连、150ms 突发事件刷新防抖合并与终态自动关闭；
@@ -128,12 +128,13 @@ Task:      PENDING ──► RUNNING ──► COMPLETED
               │           └──► BUDGET_EXCEEDED          （终态，**确定性失败，不重试**）
               └──► CANCELLED
 
-Workflow:  PLANNING ──► RUNNING ──► COMPLETED / FAILED
+Workflow:  PLANNING ──► RUNNING ──► COMPLETED / FAILED / CANCELLED
 ```
 
 > 注意 `FAILED` **有出边**（能回到 RUNNING，重试要用），而 `BUDGET_EXCEEDED` 和
 > `CANCELLED` 是终态 —— **状态的出边形状本身就是语义**：重试一次还是超支，
-> 所以预算超支不该走重试。这和"人类的否决不走重试"是同一条推理。
+> 所以预算超支不该走重试。任一节点被标记 `CANCELLED` 后，调度器会将整条 workflow
+> 置为 `CANCELLED`、一并取消剩余 `PENDING` 节点并向 SSE 发送 `workflow_finished` 收尾。
 > 闸门停在预算的 90%，不是花满才停，规则见 4.6。
 
 ### 目录
@@ -332,7 +333,7 @@ python -m app.mcp.server                # stdio 服务
 **业务 SQL 一行都不用改**，差异全部收在 `app/db.py` 里。
 `DATABASE_URL` 设了就用 PG，否则用 SQLite 文件。
 
-**为什么保留 SQLite**：300 项测试跑在临时 SQLite 上只要几秒、零外部依赖；PostgreSQL 侧支持可选 `psycopg_pool` 连接池复用。
+**为什么保留 SQLite**：310 项测试跑在临时 SQLite 上只要几秒、零外部依赖；PostgreSQL 侧支持可选 `psycopg_pool` 连接池复用。
 "能换库"不等于"必须换库" —— 测试用 SQLite、生产用 PG 是最划算的组合。
 
 ---
@@ -377,7 +378,7 @@ python -m app.mcp.server                # stdio 服务
 
 ## 9. 已知限制
 
-- **规划彻底失败的未落库调用暂未单独建账本**：成功建行的 Planner 规划（含重试）、步骤执行与 Context Compaction 摘要调用（含 Prefix KV-Cache 命中折扣）均已纳入 `/cost`、`/trace` 与 90% 预算闸门；仅规划彻底失败抛 422（未建 workflow 行）时无持久化账本。
+- **规划彻底失败与纯文本自定义摘要器**：成功建行的 Planner 规划（含重试）、步骤执行与 Context Compaction 摘要调用（含 Prefix KV-Cache 命中折扣）均已纳入 `/cost`、`/trace` 与 90% 预算闸门；仅规划彻底失败抛 422（未建 workflow 行）时无持久化账本。注入自定义 `compaction_summarizer` 时，返回 `(summary, usage)` 或 LLM 响应对象会自动记入 `tasks.compaction_*_tokens`，仅返回纯 `str` 时因不含 token 用量无法自动记账。
 - **预算闸门挡的是下一笔，挡不住正在发出的这一笔**。阈值是预算的 90%（见 4.6）；已花还低于闸门时，单次调用仍可能把账打过名义预算。没有按历史单次花费做预估。
 - **`TEXT` 列尚未升级为 `TIMESTAMPTZ` / `JSONB`** —— 迁移先做到"两个方言都能跑"，
   类型升级是第二步（改动面在读写边界）。

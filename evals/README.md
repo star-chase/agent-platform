@@ -66,7 +66,7 @@ python -m evals.run_evals --json evals/result.json
 
 ```bash
 python -m evals.compare_single_vs_multi --mode offline --runs 1                 # CI 离线回归
-python -m evals.compare_single_vs_multi --mode real --runs 2 --report evals/compare-report.md
+python -m evals.compare_single_vs_multi --mode real --runs 5 --report evals/compare-report.md
 ```
 
-真实 `deepseek-chat` 实测结果与“何时用单 Agent、何时才该用多 Agent”的工程结论见 [`evals/compare-report.md`](compare-report.md)。
+默认每题重复 5 次，汇报均值与最小/最大耗时、多要点 rubric 质量分与对齐配置；真实模型实测数据与基于差值阈值的本次运行观察见 [`evals/compare-report.md`](compare-report.md)。

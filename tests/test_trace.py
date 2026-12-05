@@ -317,7 +317,7 @@ def test_task_row_gets_started_and_finished_at(tmp_path):
 
     client.completions.create = slow_create
     runtime = make_runtime(db_path, client=client)
-    runtime.run_task(runtime.load_task("task-1"))
+    runtime.run_task(runtime.claim_task("task-1"))
 
     conn = connect(db_path, row_factory=True)
     try:

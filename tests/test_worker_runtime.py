@@ -32,6 +32,11 @@ def test_load_task_and_stop_check(tmp_path):
     task = runtime.load_task("task-1")
 
     assert task["question"] == "问题"
+    # 未抢占前状态仍是 PENDING，并非当前 worker 正在执行的 RUNNING，安全点应停止
+    assert runtime.should_stop("task-1") is True
+
+    claimed = runtime.claim_task("task-1")
+    assert claimed is not None
     assert runtime.should_stop("task-1") is False
 
 
@@ -41,3 +46,23 @@ def test_cancelled_task_should_stop(tmp_path):
     runtime = PersistentTaskRuntime(db_path=db_path)
 
     assert runtime.should_stop("task-1") is True
+
+
+def test_failed_or_reclaimed_task_should_stop(tmp_path):
+    db_path = make_db(tmp_path, status="PENDING")
+    w1 = PersistentTaskRuntime(db_path=db_path, worker_id="worker-1")
+    w2 = PersistentTaskRuntime(db_path=db_path, worker_id="worker-2")
+
+    assert w1.claim_task("task-1") is not None
+    assert w1.should_stop("task-1") is False
+    # 另一 worker 没有租约所有权，检查应要求停止
+    assert w2.should_stop("task-1") is True
+
+    # 模拟租约过期被回收成 FAILED
+    conn = connect(db_path)
+    try:
+        conn.execute("UPDATE tasks SET status = 'FAILED', lease_owner = NULL WHERE id = 'task-1'")
+        conn.commit()
+    finally:
+        conn.close()
+    assert w1.should_stop("task-1") is True

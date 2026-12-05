@@ -229,9 +229,11 @@ async def workflow_events(workflow_id: str):
 
 @app.post("/tasks/{task_id}/cancel")
 async def cancel_task_endpoint(task_id: str):
-    """请求协作式取消任务。"""
+    """请求协作式取消任务，并唤醒编排器及时收敛所属 workflow 状态。"""
     try:
-        return cancel_task(task_id)
+        res = cancel_task(task_id, db_path=get_db_path())
+        notify_orchestrator_wake(reason=f"task_cancelled:{task_id}")
+        return res
     except TaskNotFoundError:
         raise HTTPException(status_code=404, detail="任务不存在")
     except TaskNotCancellableError:

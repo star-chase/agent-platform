@@ -19,6 +19,7 @@ from app.config import get_settings
 from app.logging_setup import log_context
 from app.planner import plan_to_dag
 from app.workflow_runner import (
+    CANCELLED,
     COMPLETED,
     DISPATCHED,
     FAILED,
@@ -130,12 +131,12 @@ class WorkflowOrchestrator:
 
             if status != WAITING:
                 advance.append((workflow_id, status))
-                if status in {"COMPLETED", "FAILED"}:
+                if status in {COMPLETED, FAILED, CANCELLED}:
                     # 日志和事件分开判：self.publish 可能是 None（离线测试没注入），
                     # 但"流水线走到终态"这件事**无论有没有订阅者都该留痕**。
                     logger.info("workflow_finished", extra={"status": status})
                     # workflow 级终态事件
-                if status in {"COMPLETED", "FAILED"} and self.publish:
+                if status in {COMPLETED, FAILED, CANCELLED} and self.publish:
                     self.publish(workflow_id, {
                         "type": "workflow_finished",
                         "workflow_id": workflow_id,

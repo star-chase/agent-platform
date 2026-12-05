@@ -3,10 +3,11 @@ from typing import Any
 import json
 
 
-# 注意：WAITING_APPROVAL 只属于 task（某个节点在等人审批），workflow 此时仍是 RUNNING。
-# 别把它（或 CANCELLED）加进 WORKFLOW_STATUSES：白名单每放宽一格，
-# 就多一种"没人处理的合法状态"——比如编排器只轮询 RUNNING，设错状态 = workflow 永久卡死。
-WORKFLOW_STATUSES = {"PLANNING", "RUNNING", "COMPLETED", "FAILED"}
+# 注意：WAITING_APPROVAL 只属于 task（某个节点在等人审批），workflow 此时仍是 RUNNING；
+# 而 CANCELLED 同时是 workflow 终态（任一节点被取消 -> 整条 workflow 判 CANCELLED 并取消剩余 PENDING 节点）。
+# 白名单每加一格，必须同步补齐 workflow_events.TERMINAL_WORKFLOW_STATUSES、workflow_store.get_scheduling_state、
+# workflow_runner.tick() 与 orchestrator 终态事件，避免出现"合法状态没人处理"的卡死。
+WORKFLOW_STATUSES = {"PLANNING", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"}
 # BUDGET_EXCEEDED（7-A-2）：预算花光。加个状态看着像一行改动，其实是一串白名单 —— 落一处就会出"合法状态没人处理"的鬼故事：
 #   app/workflow_model.py   本白名单（建行校验）
 #   app/state_machine.py    VALID_TRANSITIONS（合法转移）

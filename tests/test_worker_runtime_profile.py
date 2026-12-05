@@ -154,7 +154,7 @@ def test_run_task_uses_profile_prompt_and_tools(tmp_path):
 
     client = FakeClient([FINAL_MESSAGE])
     runtime = make_runtime(db_path, client=client)
-    runtime.run_task(runtime.load_task("task-1"))
+    runtime.run_task(runtime.claim_task("task-1"))
 
     call = client.completions.calls[0]
     assert call["messages"][0]["content"].startswith(AGENT_PROFILES["writer"].system_prompt)
@@ -169,7 +169,7 @@ def test_run_task_without_profile_keeps_defaults(tmp_path):
 
     client = FakeClient([FINAL_MESSAGE])
     runtime = make_runtime(db_path, client=client)
-    runtime.run_task(runtime.load_task("legacy"))
+    runtime.run_task(runtime.claim_task("legacy"))
 
     call = client.completions.calls[0]
     assert "你是一个智能助手" in call["messages"][0]["content"]
@@ -191,7 +191,7 @@ def test_run_task_with_analyst_profile(tmp_path):
 
     client = FakeClient([FINAL_MESSAGE])
     runtime = make_runtime(db_path, client=client)
-    runtime.run_task(runtime.load_task("task-2"))
+    runtime.run_task(runtime.claim_task("task-2"))
 
     call = client.completions.calls[0]
     assert call["messages"][0]["content"].startswith(AGENT_PROFILES["analyst"].system_prompt)
@@ -229,7 +229,7 @@ def test_run_task_logs_carry_the_task_context(tmp_path):
     setup_logging(level="INFO", stream=buffer)
 
     runtime = make_runtime(db_path, client=FakeClient([FINAL_MESSAGE]))
-    runtime.run_task(runtime.load_task("task-1"))
+    runtime.run_task(runtime.claim_task("task-1"))
 
     events = [json.loads(line) for line in buffer.getvalue().splitlines() if line.strip()]
     by_event = {event["event"]: event for event in events}

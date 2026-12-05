@@ -150,6 +150,7 @@ def test_scheduling_state_is_empty_for_new_workflow(tmp_path):
         # 阶段 7-A-2 加了 fatal（预算超支这类确定性失败）：返回结构变了，
         # 这条"整字典相等"的测试必须跟着改 —— 契约变更是要主动付账的。
         "fatal": set(),
+        "cancelled": set(),
         "dispatched": set(),
         "outputs": {},
         "attempts": {},

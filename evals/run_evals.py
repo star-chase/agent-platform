@@ -37,7 +37,7 @@ from app.planner import PlannerError, plan_to_dag  # noqa: E402
 from app.progress_guard import NoProgressDetector  # noqa: E402
 from app.state_machine import InvalidTransitionError, transition  # noqa: E402
 from app.trace import build_trace  # noqa: E402
-from app.workflow_runner import COMPLETED, FAILED, WorkflowScheduler, sink_nodes  # noqa: E402
+from app.workflow_runner import CANCELLED, COMPLETED, FAILED, WorkflowScheduler, sink_nodes  # noqa: E402
 from app.workflow_store import SQLiteWorkflowStore  # noqa: E402
 
 SCENARIOS = Path(__file__).with_name("scenarios.jsonl")
@@ -210,7 +210,7 @@ def simulate_workflow(scenario: dict, tmp: Path) -> Result:
         terminal = scheduler.tick(workflow_id)
         dispatch_widths.append(len(scheduler.last_dispatched))
         approval_waits.append(len(scheduler.last_waiting_approval))
-        if terminal in (COMPLETED, FAILED):
+        if terminal in (COMPLETED, FAILED, CANCELLED):
             break
         for node_id in scheduler.last_waiting_approval:
             approval_id, task_id = approvals_by_node[node_id]
