@@ -1,72 +1,73 @@
-# Agent Platform —— 一个手写的多 Agent 编排平台
+# Agent Platform —— 多 Agent 编排引擎与 `ad_studio` 广告投放合规工作台
 
-> 不用 LangGraph / AutoGen，从零手写 Agent 循环、DAG 调度、持久化与断点续跑。
-> 目标不是"跑通一个 demo"，而是把每一层的**为什么**都踩明白：为什么这样设计、
-> 换一种做法会付出什么代价、出了问题怎么定位。
+> 不用 LangGraph / AutoGen，从零手写生产级多 Agent Harness：双协议 LLM 网关（OpenAI `O/` + Anthropic `A/`）、DAG + Critic–Revise 编排、L1～L4 四层记忆、引擎级策略门与合规硬门禁、以及面向垂直业务的 **`ad_studio`（广告投放策划与创意合规工作台）**。
+> 目标不是"跑通一个 demo"，而是把每一层的**为什么**都踩明白：为什么这样设计、换一种做法会付出什么代价、出了问题怎么定位。
 
 [![CI](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.12%2B-3776ab)](requirements.txt)
-[![Tests](https://img.shields.io/badge/tests-310%20passed-2ea043)](tests)
-[![Evals](https://img.shields.io/badge/evals-24%20scenarios-7c3aed)](evals)
+[![Tests](https://img.shields.io/badge/tests-372%20passed-2ea043)](tests)
+[![Evals](https://img.shields.io/badge/evals-36%20scenarios%20(24%2B12)-7c3aed)](evals)
 
 ---
 
 ## 1. 它是什么
 
-给它一句自然语言目标，它会：
+它既保留了可插拔的通用多 Agent DAG 编排内核（`general` 领域），又打穿了一个完整的商业垂直场景 —— **`ad_studio` 广告投放策划与创意合规工作台**：
 
 ```
-「分别查一下北京和上海的人口，然后写一段对比总结」
+「为露米敏感肌神经酰胺修护精华制定双11小红书+抖音整合投放全案（brand_lumi，预算 ¥50000）」
         │
         ▼
-   ┌─────────┐   拆解成 DAG
-   │ Planner │ ──────────────────────────────┐
-   └─────────┘                               │
-        │                                    ▼
-        │                        ┌───────────────────────┐
-        │                        │  beijing_pop (并行)   │
-        │                        │  shanghai_pop (并行)  │
-        │                        └───────────┬───────────┘
-        │                                    ▼
-        │                        ┌───────────────────────┐
-        │                        │   compare_summary     │
-        │                        └───────────────────────┘
-        ▼
-   Redis 队列 → Worker（可横向扩展）→ Agent 循环（真实 LLM + 工具调用）
+  Playbook SOP（零规划开销）或领域感知 Planner 拆解
         │
-        ▼
-   每一步都落库：token / 成本 / 耗时 / 状态 —— 可查询、可恢复、可审计
+        ├──► market_intel（DeepSeek 实网检索/抓取 + L4 7天 TTL 缓存）──┐
+        └──► media_strategist（确定性预算拆分 & ROAS 测算模型）────────┤
+                                                                       ▼
+                                                        creative_director（读 L2 黑板 + L3 品牌资产）
+                                                                       │  ▲
+                                                                       ▼  │ Critic–Revise（≤2 轮，超限转 HITL）
+                                                      ad_compliance_auditor（广告法/渠道/品牌红线 + 引擎硬兜底）
+                                                                       │
+                                                                       ▼  [静态 HITL + 引擎强制 HITL + 防参数调包]
+                                                        campaign_publisher（沙箱/Webhook 投放回执）
+                                                                       │
+                                                                       ▼
+                                                       L4 复盘沉淀（COMPLETED 案例入库 / HITL 驳回生 CANDIDATE 禁词）
 ```
 
-模型调用是真的。内置 `search` 不是网页搜索：`app/tools.py` 里只有四条本地数据（北京、上海、Python、Agent），查询里包含这些词才命中，否则返回「未找到关于 '…' 的信息」。拿它去搜新闻，模型会连「AI」也落空，然后写成「检索通道不可用」——工具没挂，是词典里没有这些词。这条先留着，离线测试和上面的人口例子都靠它；真要上网，另加一个工具并放进角色的 `tools` 列表（见 `app/agent_profiles.py`），不要改这四条。
+- **真实联网检索与抓取**：通过 DeepSeek 官方 REST 工具端点（`deepseek_web_search` / `deepseek_web_fetch`）接入实网竞品与趋势检索，并结合 L4 7 天 TTL 缓存避免重复抓取；旧版 `app/tools.py` 内的 4 条本地 `search` 数据继续保留给 `general` 离线测试与入门示例，确保零破坏。
+- **双协议多模型 LLM 网关**：统一支持 OpenAI 兼容协议（`O/`）与 Anthropic Messages 协议（`A/`，含 `cache_control`、`thinking`、`tool_use/tool_result`），支持按角色/能力档位路由（`reasoning` / `balanced` / `fast`）、指数退避重试与多厂商自动降级。
 
-**能回答的问题**（不是"能跑"，是"能说清楚"）：
+**能回答的问题**（不是"能跑"，是"能说清楚、能控住"）：
 
-| 问题 | 从哪看 |
+| 问题 | 从哪看 / 靠什么保证 |
 |---|---|
-| 这条流水线总共花了多少钱？哪个节点最贵？ | `GET /workflows/{id}/cost` |
-| 哪一步最慢？慢在模型还是慢在工具？关键路径是哪条？ | `GET /workflows/{id}/trace` |
-| 这个任务到底经历了什么？ | `grep <task_id> *.log`（结构化 JSON 日志） |
-| 任务中途崩了怎么办？ | 状态全落库，`resume()` 从断点续跑 |
-| 危险动作怎么拦？ | HITL 人工审批（静态 + Agent 主动请求两种） |
-| 烧钱怎么办？ | 四层防线：迭代上限 / 无进展检测 / 超时 / **预算闸门**（已落库花费达到预算的 90% 即停，见 4.6） |
+| 这条流水线总共花了多少钱？每个模型、规划/执行/压缩各花多少？ | `GET /workflows/{id}/cost`（含 `by_model` 与 KV-Cache 命中节省） |
+| 哪一步最慢？慢在模型还是慢在工具？关键路径是哪条？ | `GET /workflows/{id}/trace`（6 位小数与 `/cost` 严格对账） |
+| 上游产物太大怎么防截断、修订版本怎么对比？ | L2 共享黑板 `GET /workflows/{id}/artifacts` + `read_artifact(section)` + 前端 v1→v2 Diff |
+| 如何防止模型吐出违法广告词、虚假资质或审校误放 `PASS`？ | `ad_compliance_check` 确定性引擎 + `DomainPack.verify_review_verdict` **引擎级合规硬门禁** |
+| 跨品牌数据如何防止串号？错误记忆如何防止污染？ | L3/L4 严格 `brand_id` 隔离 + `CANDIDATE → ACTIVE` 人工写入门控 + API Key 租户隔离 |
+| 危险外部动作（如真实投放）如何防止模型绕过审批或调包预算？ | `ToolRuntime` 单调策略钩子（`DENY > REQUIRE_APPROVAL > ALLOW`）+ 参数指纹一次性放行 |
+| 任务中途崩了 / 烧钱失控怎么办？ | 全量落库 + Lease 心跳回收 + `resume()` 断点续跑 + **90% 预算闸门** |
 
 ---
 
 ## 2. 快速开始
 
-### 方式一：Docker Compose（推荐）
+### 方式一：Docker Compose（推荐，PostgreSQL 16 + Redis 7 + 前端自动构建）
 
 ```bash
-cp .env.docker.example .env.docker     # 填上 DEEPSEEK_API_KEY
-docker compose up --build              # 起 postgres + redis + api + orchestrator + worker
-# 想开 3 个消费者（并行跑 DAG 的多个分支）：
-docker compose up --build --scale worker=3
+cp .env.docker.example .env.docker     # 填上 DEEPSEEK_API_KEY（如本机 6379 被占可设 REDIS_PORT=6380）
+docker compose --env-file .env.docker up -d --build
+# 想横向扩展 Worker 并行跑 DAG 分支：
+docker compose --env-file .env.docker up -d --scale worker=3
 ```
 
-打开 http://localhost:8000/ 使用页面，http://localhost:8000/docs 看 API。
+打开 http://localhost:8000/ 使用广告工作台，http://localhost:8000/docs 查看完整 OpenAPI 文档。
 
-### 方式二：本地开发（SQLite，零外部服务，测试 1 秒跑完）
+> **一键体验 `ad_studio` 全链路**：在页面右上角点 **「品牌记忆 → 初始化露米演示档案」**（或调用 `POST /brands/demo-seed`），再点 **「新建 Workflow」** 选用「露米双11 完整投放全案」即可启动 5 节点闭环（到 `campaign_publisher` 时自动暂停等待人工签批）。
+
+### 方式二：本地开发（SQLite，零外部数据库依赖）
 
 ```bash
 python -m venv venv && source venv/bin/activate
@@ -79,30 +80,53 @@ python -m app.orchestrator              # 终端 2：编排
 python -m app.worker                    # 终端 3：执行（可以起多个）
 ```
 
-API 起来后打开 http://localhost:8000/ 。
+通过 API 直接提交一条 `ad_studio` 工作流或调用确定性合规快检：
 
 ```bash
+# 1. 初始化品牌演示档案
+curl -X POST localhost:8000/brands/demo-seed
+
+# 2. 按 SOP Playbook 启动快速创意 + 广告法合规闭环
 curl -X POST localhost:8000/workflows -H 'Content-Type: application/json' \
-  -d '{"goal":"分别查一下北京和上海的人口，写一段对比总结","budget_usd":0.05}'
+  -d '{
+    "goal": "为露米敏感肌神经酰胺修护精华撰写双11小红书与抖音合规创意包",
+    "domain": "ad_studio",
+    "playbook_id": "ad_creative_compliance_fast",
+    "budget_usd": 0.25,
+    "context": {"brand_id": "brand_lumi", "budget_cny": 50000, "target_aov_cny": 299, "channels": ["xiaohongshu", "douyin"]}
+  }'
+
+# 3. 单独执行确定性广告法 + 品牌红线合规扫描
+curl -X POST localhost:8000/compliance/check -H 'Content-Type: application/json' \
+  -d '{"content": "全网第一根治敏感肌抗老神瓶", "brand_id": "brand_lumi", "channels": ["xiaohongshu"]}'
 ```
 
-测试：`python -m pytest tests/ -q` → **310 passed**（不需要网络、不需要数据库、不需要 Redis）。
+### 单元测试与双套评测集（全部离线可跑、已接入 CI）
 
-场景评测：`python -m evals.run_evals --check` → **24/24 场景通过**（同样离线可跑，覆盖计划校验 / 调度终态 / 治理 / 成本四类场景，报告见 `evals/report.md`）；Single-Agent vs Multi-Agent 同预算对照实验见 `evals/compare-report.md`；上下文截断回读、KV-Cache 前缀保护与配对安全压缩见 `app/context_compaction.py` 与 `docs/harness-dsh.md`。
+```bash
+python -m pytest tests/ -q                                                   # 372 passed（零网络/零外部依赖）
+python -m evals.run_evals --check                                            # 24/24 原平台语义评测（evals/report.md）
+python -m evals.run_evals --domain ad_studio --mode replay --check           # 12/12 ad_studio 离线回放（evals/ad-studio-report.md）
+python -m evals.run_evals --domain ad_studio --mode live --record --check    # 真实 DeepSeek 端到端重录 Cassette 磁带
+```
+
+- **Cassette Record & Replay 混合回放**：`evals/cassettes/` 保存真实 DeepSeek + DeepSeek Web Search 端到端轨迹（零密钥落盘）；回放模式仅重放外部 LLM/搜索响应，本地合规引擎、预算模型、L3/L4 记忆隔离与引擎策略门 100% 真实运行（E2E 平均单条成本 `$0.013434`，平均 Prefix KV-Cache 命中率 **`60.3%`**）。
+- Single-Agent vs Multi-Agent 同预算对照实验见 [`evals/compare-report.md`](evals/compare-report.md)；上下文截断回读、KV-Cache 前缀保护与 L1 压缩检查点见 `app/context_compaction.py` 与 `docs/harness-dsh.md`。
 
 ### 前端可视化工作台（React 19 + TypeScript + React Flow）
 
-源码位于 `frontend/`，`Dockerfile` 采用 `node:22-slim → python:3.12-slim` **真双阶段构建**自动编译输出至 `web/`，由 FastAPI 同源托管在 `/`（免 CORS，杜绝容器打包旧产物）：
+源码位于 `frontend/`，`Dockerfile` 采用 `node:22-slim → python:3.12-slim` **真双阶段构建**自动编译输出至 `web/`，由 FastAPI 同源托管在 `/`：
 
-- **DAG 实时拓扑视图**（React Flow）：按依赖自动分层展示节点角色、重试次数、关键路径高亮与实时状态流转；点击节点展开右侧步骤抽屉（工具入参/出参、截断回读标记、协作取消任务）；
-- **SSE 健壮订阅**：显式 `addEventListener` 订阅全部具名事件（对接后端原生 `redis.asyncio` 「先订阅再吐快照」事件流），支持指数退避自动重连、150ms 突发事件刷新防抖合并与终态自动关闭；
-- **HITL 审批队列**：实时展示待审批节点，支持填写审批意见并批准/拒绝驱动 DAG 继续或终止；
-- **Trace 瀑布流 & 90% 预算闸门**：可视化 `duration_ms` vs `llm_ms` 耗时拆解、关键路径链、**Prefix KV-Cache 命中率与节省额**、**规划/执行/压缩三段成本拆解**与 90% 预算进度条。
+- **Domain / Playbook 新建面板 & 素材上传**：支持 `ad_studio` / `general` 领域切换、SOP Playbook 或动态 Planner 选择、品牌上下文配置（`brand_id` / 预算 / 客单价 / 渠道），支持上传 `.md/.txt/.json/.csv` 产品简报直挂黑板或沉淀至 L3 档案；
+- **DAG 实时拓扑 & Critic–Revise 返修可视化**：分层展示 5 类 `ad_studio` 角色与通用角色、关键路径高亮、**虚线审校返修边**及实时 `node_revision_requested` SSE 横幅；
+- **L2 黑板产物 & 合规高亮面板**：按节点浏览全部历史版本、切换 **`v1 → v2` 修订 Diff**、多渠道创意包内联高亮广告法/品牌违规原文、支持一键确定性复检与即席文案快检；
+- **L3/L4 品牌记忆与写入门控面板**：按 `brand_id` 隔离管理品牌资产与生效规则，提供 **`CANDIDATE → ACTIVE`** 待审队列一键确认生效或归档遗忘；
+- **HITL 审批队列 & 多模型 Trace 瀑布流**：实时签批高危动作、展示 `duration_ms` vs `llm_ms`、`by_model` 多模型分摊成本、Prefix KV-Cache 命中节省额与 90% 预算闸门；服务端启用 `API_AUTH_KEYS` 时自动呈现会话级 API Key 锁。
 
 ```bash
 cd frontend
 pnpm install
-pnpm dev       # 本地热重载开发（Vite 自动代理 API/SSE 到 127.0.0.1:8000）
+pnpm dev       # 本地热重载开发（Vite 自动代理全部 API/SSE 到 127.0.0.1:8000）
 pnpm build     # 类型检查 + 编译输出到 ../web/
 ```
 
@@ -137,36 +161,53 @@ Workflow:  PLANNING ──► RUNNING ──► COMPLETED / FAILED / CANCELLED
 > 置为 `CANCELLED`、一并取消剩余 `PENDING` 节点并向 SSE 发送 `workflow_finished` 收尾。
 > 闸门停在预算的 90%，不是花满才停，规则见 4.6。
 
+### 两类四层记忆架构（L1～L4）
+
+| 分类 | 层级 | 落库载体 | 核心职责与防污染机制 |
+|---|---|---|---|
+| **短期记忆** | **L1 任务工作记忆** | `steps` + `tasks.compaction_checkpoint_json` | 单节点内完整工具轨迹、超长截断回读（`read_tool_output`）与配对安全压缩检查点持久化（`resume()` 后直接接续） |
+| **短期记忆** | **L2 工作流共享黑板** | `artifacts`（按节点与类型自动递增版本号） | 用黑板指针清单 + `read_artifact(artifact_id, section)` 替代 2000 字暴力截断，支撑 Critic–Revise 多版本 Diff |
+| **长期记忆** | **L3 品牌资产与合规规则** | `brand_memories` + `compliance_rules` | 按 `brand_id` 严格隔离，支持 `SUPERSEDED` 版本留痕与 `CANDIDATE → ACTIVE` 人工写入门控；稳定前缀注入保护 KV-Cache |
+| **长期记忆** | **L4 情景复盘与竞品缓存** | `episodic_memories` | 仅 `COMPLETED` 工作流沉淀复盘案例（`FAILED` 绝不污染）；HITL 驳回抽取审批教训；竞品实网检索 7 天 TTL 自动过期刷新 |
+
 ### 目录
 
 ```
 app/
-  main.py              FastAPI 端点（薄：校验 + 映射错误码）
-  planner.py           目标 → DAG（LLM + Function Calling）
-  dag.py               DAG 数据结构与拓扑校验
-  scheduler.py         纯函数：给定节点状态，算出这一轮该派发谁
-  workflow_runner.py   调度器主循环（重试、审批门控、终态判定）
-  orchestrator.py      轮询进程
-  worker.py            队列消费循环（失败不影响进程存活）
-  worker_runtime.py    任务级装配：角色档案 + 起止时间 + 事件
-  agent_fc_persistent.py  Agent 循环（Function Calling + 全量落库 + 断点续跑）
-  approvals.py         HITL 审批服务层（不 import Redis / FastAPI，可离线测）
-  cost.py              token 计量与成本核算
-  trace.py             时间线 / 关键路径（纯函数为主，可离线测）
-  logging_setup.py     结构化 JSON 日志 + contextvars 上下文
-  db.py                数据库访问层（SQLite / PostgreSQL 双方言适配）
+  main.py              FastAPI 端点（含鉴权中间件、领域/Playbook/黑板/记忆/合规/素材上传接口）
+  auth.py              可选 API Key 鉴权（恒定时间比对）与 brand_id 租户越权防护
+  llm/                 O/ OpenAI + A/ Anthropic 双协议适配器、角色/档位路由、降级网关与 Cassette 录制回放
+  domains/             可插拔 DomainPack 注册中心；内置 general 与 ad_studio（5 角色、5 工具、广告法合规引擎与引擎兜底钩子）
+  memory/              L3/L4 长期记忆存储（中英混合检索/TTL/写入门控）与终态/审批记忆整合器
+  artifacts.py         L2 版本化共享黑板存储与 read_artifact / write_artifact 工具
+  playbooks.py         确定性行业 SOP Playbook 注册中心（支持混合规划）
+  tool_runtime.py      统一工具契约、SideEffectLevel、单调 PreExecuteHook（引擎强制 HITL + 防参数调包）与非阻塞超时
+  safe_math.py         基于 AST 白名单的安全计算器（彻底移除 eval）
+  deepseek_tools.py    DeepSeek 官方联网搜索（/v1/tools/search）与网页抓取（/v1/tools/fetch）
+  planner.py           目标 → DAG（领域感知动态规划 + Playbook 混合入口）
+  dag.py               DAG 数据结构、祖先/后代追踪与拓扑校验
+  scheduler.py         纯函数调度 + 黑板清单与 Critic 修订指令装配
+  workflow_runner.py   调度器主循环（重试、受控 Critic–Revise 闭环、引擎级合规硬门禁、终态判定）
+  orchestrator.py      编排进程（事件唤醒 + Active-Standby 选主 + 终态 L4 记忆整合）
+  worker.py            队列消费循环（CAS 抢占 + Lease 心跳）
+  worker_runtime.py    任务级装配：领域角色 + L3/L4 稳定前缀注入 + L2 自动归档
+  agent_fc_persistent.py  Agent 循环（全位置 HITL、L1 压缩检查点、断点续跑）
+  approvals.py / approval_submit.py  HITL 审批服务层（驳回自动提取审批教训与 CANDIDATE 禁词）
+  cost.py / trace.py   多模型（by_model）token 计量、KV-Cache 折扣、关键路径与 90% 预算闸门
+  db.py / migrate.py   SQLite / PostgreSQL 双方言适配（PG 无锁目录探测 + 咨询锁按需迁移 + 进程缓存）
   config.py            集中式配置（唯一读环境变量的地方）
 ```
 
 工程配套：
 
 ```text
-.github/workflows/ci.yml   单元测试 + 场景评测 + 评测报告 artifact
-evals/                     场景评测：scenarios.jsonl + 评分卡（离线可跑）
-docs/demo/                 演示与故障注入素材（真实跑出来的 /cost、/trace、压测、故障注入）
-docs/demo/mcp.md           MCP 端到端演示：平台作为客户端调用 rag-agent 的检索工具
-app/mcp/                   MCP 客户端 / 桥接 / 本平台自己的 MCP server
-scripts/demo/              生成素材的脚本：capture_cost_trace / loadtest / fault_injection
+.github/workflows/ci.yml          单元测试 + 24 条平台评测 + 12 条 ad_studio 回放评测
+evals/scenarios.jsonl             24 条通用平台语义评测集（离线）
+evals/ad_studio_scenarios.jsonl   12 条 ad_studio 领域评测集（合规/记忆/审校闭环/治理/端到端）
+evals/cassettes/                  真实 DeepSeek 录制的端到端回放磁带（零密钥）
+frontend/                         React 19 + TypeScript + React Flow 广告合规与编排工作台源码
+docs/demo/                        演示与故障注入素材（/cost、/trace、压测、故障注入、MCP）
+app/mcp/                          MCP 客户端 / 桥接 / 本平台自己的 MCP server
 ```
 
 ---
@@ -328,12 +369,12 @@ python -m app.mcp.server                # stdio 服务
 | 占位符 | `?` | `%s` | `_translate()` |
 | 当前时间 | `datetime('now')` | `to_char(...)` | `_translate()` |
 | 自增序号 | 隐式 `rowid` | 显式 `seq` 列 | `_translate()` 改写 |
-| 迁移 DDL | `PRAGMA table_info` | `ADD COLUMN IF NOT EXISTS` | `ensure_schema()` 分方言 |
+| 迁移 DDL | `PRAGMA table_info` | `information_schema` 无锁探测 + 咨询锁按需迁移 + 进程缓存 | `ensure_schema()` 分方言 |
 
 **业务 SQL 一行都不用改**，差异全部收在 `app/db.py` 里。
 `DATABASE_URL` 设了就用 PG，否则用 SQLite 文件。
 
-**为什么保留 SQLite**：310 项测试跑在临时 SQLite 上只要几秒、零外部依赖；PostgreSQL 侧支持可选 `psycopg_pool` 连接池复用。
+**为什么保留 SQLite**：372 项测试跑在临时 SQLite 上只要几秒、零外部依赖；PostgreSQL 侧支持可选 `psycopg_pool` 连接池复用。
 "能换库"不等于"必须换库" —— 测试用 SQLite、生产用 PG 是最划算的组合。
 
 ---
@@ -342,6 +383,9 @@ python -m app.mcp.server                # stdio 服务
 
 | 坑 | 症状 | 教训 |
 |---|---|---|
+| **PG `ALTER TABLE IF NOT EXISTS` 表锁死锁** | 每次 HTTP 请求构造 Store 都跑 `ensure_schema()`，PG 即使列已存在也会加 `AccessExclusiveLock`，与 `workflow_cost()` 的 `JOIN tasks` 触发 AB-BA 死锁（API 500 + Worker 失败） | PG 侧先查无锁 `information_schema.columns` 并做进程级缓存，表列齐全时零 DDL、零表锁；确需迁移时再加 `pg_advisory_xact_lock`（30 路并发压测 30/30 通过） |
+| **PG 参数化 `GROUP BY` 槽位不等** | `SELECT COALESCE(..., %s) ... GROUP BY COALESCE(..., %s)` 在 SQLite 通过，在 psycopg3 + PG 16 下报 `GroupingError` | 聚合分组避免重复绑定参数，改为无参 `COALESCE(..., '')` + `GROUP BY 1` 并在 Python 层回退默认值 |
+| **LLM 审校前导文本/截断与误放 `PASS`** | 审校模型在 JSON 前加一句说明或因 `max_tokens` 截断，导致 `parse_review_verdict()` 返回 `None` 静默放行；或模型忽视规则误判 `PASS` | `extract_json_payload` 升级 `raw_decode` 对象抽取 + 截断 `verdict` 恢复，并在 `ad_studio` 加**引擎级确定性合规硬门禁**强行降级违规 `PASS` 为 `REVISE` |
 | 单轮多个 tool_call | 一次响应返回 2-6 个 tool_call，若每条单独写 step 会撞 UNIQUE；若审批请求在下标 ≥1 或参数 JSON 畸形会漏审/崩任务 | 已升级全位置 fail-closed 审批拦截、畸形 JSON fail-soft 自纠与同轮并发工具执行 |
 | 具名 SSE 被 `onmessage` 静默丢弃 | 后端发 `event: workflow_state/node_finished`，前端只绑 `es.onmessage` 导致实时事件全丢 | W3C 规范下具名 SSE 必须逐一 `addEventListener`，并补构建产物契约测试 |
 | 中途动态挂工具击穿 KV-Cache | 截断后才往 `tools` 追加 `read_tool_output`，在上下文最肥一轮击穿前缀缓存 | 对标 Manus/Anthropic 改为第 0 轮静态挂载，并统计 `cached_input_tokens` 命中率 |
@@ -360,12 +404,21 @@ python -m app.mcp.server                # stdio 服务
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `DEEPSEEK_API_KEY` | — | 必填 |
-| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com/v1` | |
-| `DEEPSEEK_MODEL` | `deepseek-v4-flash` | |
+| `DEEPSEEK_API_KEY` | — | 默认必填（驱动 DeepSeek LLM 与官方联网搜索/抓取工具） |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com/v1` | DeepSeek O/ OpenAI 兼容端点 |
+| `DEEPSEEK_ANTHROPIC_BASE_URL` | `https://api.deepseek.com/anthropic` | DeepSeek A/ Anthropic Messages 兼容端点 |
+| `DEEPSEEK_MODEL` | `deepseek-v4-flash` | 默认模型 |
+| `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL` | — / `https://api.openai.com/v1` / `gpt-4.1-mini` | 可选：接入 OpenAI O/ 协议路由 |
+| `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL` | — / `https://api.anthropic.com` / `claude-sonnet-4-5` | 可选：接入 Anthropic A/ 协议路由 |
+| `LLM_DEFAULT_PROVIDER` | `deepseek` | 默认提供方：`deepseek` / `deepseek_anthropic` / `openai` / `anthropic` |
+| `LLM_DEFAULT_MAX_TOKENS` | `4096` | 单轮生成 token 上限 |
+| `LLM_ROLE_ROUTES` / `LLM_FALLBACK_ROUTES` | — | 可选 JSON：按角色/档位配置多模型路由与自动降级链 |
 | `DATABASE_URL` | — | 设了就用 PostgreSQL（优先复用 `psycopg_pool`） |
 | `DATABASE_PATH` | `agent.db` | 未设 `DATABASE_URL` 时的 SQLite 文件 |
 | `REDIS_URL` | `redis://localhost:6379/0` | |
+| `API_AUTH_KEYS` | 空（鉴权关闭） | 可选：逗号分隔管理员 Key 或 JSON 租户映射（按 `brand_id` 强隔离） |
+| `MAX_MATERIAL_UPLOAD_BYTES` | `262144` | 素材/产品简报上传大小上限（字节） |
+| `AD_PUBLISH_WEBHOOK_URL` | 空（走确定性沙箱回执） | 可选：配置后投放节点经 HITL 审批后推送真实外部 Webhook |
 | `ORCHESTRATOR_POLL_INTERVAL` | `2` | 编排事件唤醒的有界兜底轮询间隔（秒） |
 | `TASK_LEASE_SECONDS` | `60` | Worker 任务 Lease 租约时长（秒），后台每 `TTL/3` 心跳续约，过期即回收 |
 | `STALE_TASK_MINUTES` | `15` | 无租约旧记录的兜底卡死回收阈值（分钟） |
@@ -380,8 +433,7 @@ python -m app.mcp.server                # stdio 服务
 
 - **规划彻底失败与纯文本自定义摘要器**：成功建行的 Planner 规划（含重试）、步骤执行与 Context Compaction 摘要调用（含 Prefix KV-Cache 命中折扣）均已纳入 `/cost`、`/trace` 与 90% 预算闸门；仅规划彻底失败抛 422（未建 workflow 行）时无持久化账本。注入自定义 `compaction_summarizer` 时，返回 `(summary, usage)` 或 LLM 响应对象会自动记入 `tasks.compaction_*_tokens`，仅返回纯 `str` 时因不含 token 用量无法自动记账。
 - **预算闸门挡的是下一笔，挡不住正在发出的这一笔**。阈值是预算的 90%（见 4.6）；已花还低于闸门时，单次调用仍可能把账打过名义预算。没有按历史单次花费做预估。
-- **`TEXT` 列尚未升级为 `TIMESTAMPTZ` / `JSONB`** —— 迁移先做到"两个方言都能跑"，
-  类型升级是第二步（改动面在读写边界）。
+- **`TEXT` 列尚未升级为 `TIMESTAMPTZ` / `JSONB`** —— 迁移先做到"两个方言都能跑"，类型升级是第二步（改动面在读写边界）。
 - **编排器为 Active-Standby 主备模式**：已接入基于 Redis SET NX + Lua 续期的选主锁支持多副本热备自动切换，但同一时刻仍由单个 Leader 串行派发，暂不支持分片多活。
-- **没有做速率限制和鉴权** —— 这是个学习项目，不是可以直接上公网的服务。
-- **`search` 不是网页搜索**，只有北京 / 上海 / Python / Agent 四条本地数据。查不到返回「未找到」，不是索引故障。
+- **已支持可选 API Key 鉴权与 `brand_id` 租户隔离（`API_AUTH_KEYS`），但未内置 API 限流（Rate Limit）与完整 RBAC/OAuth 体系**；公网生产部署建议前置 Nginx/API Gateway 做限流与 TLS 终止。
+- **真实联网检索请使用 `deepseek_web_search` / `deepseek_web_fetch` 或 `ad_search_competitor_intel`**：旧版 `search` 仍刻意保留北京 / 上海 / Python / Agent 四条本地数据，专供 `general` 领域离线回归测试使用。
