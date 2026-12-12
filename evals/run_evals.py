@@ -435,11 +435,30 @@ def render_markdown(results: list[Result], source: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Agent Platform 场景评测")
-    parser.add_argument("--category", help="只跑某一类：plan / schedule / governance / cost")
+    parser.add_argument("--domain", default="general", help="领域：general（默认 24 场景）或 ad_studio")
+    parser.add_argument("--mode", choices=["replay", "live"], default="replay", help="ad_studio 评测模式：replay 或 live")
+    parser.add_argument("--record", action="store_true", help="live 模式下将真实轨迹录制成离线回放磁带")
+    parser.add_argument("--category", help="只跑某一类")
     parser.add_argument("--report", help="把 markdown 报告写到指定路径")
     parser.add_argument("--check", action="store_true", help="有失败场景时返回退出码 1")
     parser.add_argument("--json", help="把逐场景结果写成 JSON")
     args = parser.parse_args()
+
+    if args.domain == "ad_studio":
+        from evals.run_ad_studio_evals import main as run_ad_main
+
+        forwarded = ["--mode", args.mode]
+        if args.record:
+            forwarded.append("--record")
+        if args.category:
+            forwarded.extend(["--category", args.category])
+        if args.report:
+            forwarded.extend(["--report", args.report])
+        if args.json:
+            forwarded.extend(["--json", args.json])
+        if args.check:
+            forwarded.append("--check")
+        return run_ad_main(forwarded)
 
     scenarios = load_scenarios(SCENARIOS, args.category)
     with tempfile.TemporaryDirectory(prefix="agent-platform-evals-") as tmpdir:

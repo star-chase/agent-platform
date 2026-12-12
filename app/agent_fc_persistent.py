@@ -6,18 +6,33 @@ import logging
 import sqlite3
 import uuid
 from datetime import datetime
+from app.artifacts import ArtifactStore, READ_ARTIFACT_TOOL, WRITE_ARTIFACT_TOOL
 from app.config import get_settings
 from app.context_compaction import (
     COMPACTION_SYSTEM_PROMPT,
     READ_TOOL_OUTPUT_TOOL,
     compact_messages,
+    group_atomic_messages,
+    is_tool_pairing_balanced,
     read_persisted_tool_output,
     truncate_tool_output,
 )
 from app.cost import task_budget_status
-from app.db import connect as connect_db, utc_now_ms
+from app.db import connect as connect_db, scoped_db_path, utc_now_ms
 from app.progress_guard import NO_PROGRESS_HINT, NoProgressDetector
-from app.tools import REQUEST_APPROVAL_TOOL, TOOLS, tools as TOOL_SCHEMAS
+from app.tool_runtime import (
+    PolicyAction,
+    ToolExecutionContext,
+    ToolRegistry,
+    match_tool_patterns,
+    tool_call_signature,
+)
+from app.tools import (
+    DEFAULT_TOOL_REGISTRY,
+    REQUEST_APPROVAL_TOOL,
+    TOOLS,
+    tools as TOOL_SCHEMAS,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -29,7 +44,7 @@ class AgentFCPersistentExecutor:
     def __init__(
         self,
         llm_client,
-        model: str = "deepseek-v4-flash",
+        model: str | None = "deepseek-v4-flash",
         max_iterations: int = 5,
         db_path: str = "agent.db",
         on_step: Callable[[dict], None] | None = None,
@@ -41,19 +56,39 @@ class AgentFCPersistentExecutor:
         context_char_budget: int | None = None,
         compaction_trigger_ratio: float | None = None,
         compaction_summarizer: Callable[[str], Any] | None = None,
+        tool_registry: ToolRegistry | None = None,
+        workflow_id: str | None = None,
+        node_id: str | None = None,
+        agent_type: str | None = None,
+        model_tier: str | None = None,
+        max_tokens: int | None = None,
+        provider: str | None = None,
+        enable_blackboard: bool = False,
     ):
         self.llm_client = llm_client
-        self.model = model
+        self._explicit_model = model
+        cfg = get_settings()
+        self.model = model or cfg.deepseek_model
+        self.provider = provider
+        self.model_tier = model_tier
+        self.max_tokens = max_tokens
+        self.enable_blackboard = bool(enable_blackboard)
         self.max_iterations = max_iterations
         self.db_path = db_path
         self.task_id = None
+        self.workflow_id = workflow_id
+        self.node_id = node_id
+        self.agent_type = agent_type
         self.trajectory: List[Dict[str, Any]] = []
         self.on_step = on_step
         self.should_stop = should_stop
         # 阶段 5-E：角色档案注入。system_prompt=None 用默认提示词；
-        # tool_names=None 用全部工具，() 表示这个角色不给任何工具。
+        # tool_names=None 用全部工具，() 表示这个角色不给任何工具，支持通配符（如 mcp__*）。
         self.system_prompt = system_prompt
         self.tool_names = tool_names
+        self.tool_registry = tool_registry or DEFAULT_TOOL_REGISTRY
+        # Phase 0：引擎策略审批的一次性放行签名集合（resume 恢复后仅允许对应工具+参数执行一次）
+        self._approved_signatures: set[str] = set()
         # 阶段 6-D：动态审批。Agent 调用 request_human_approval 时用它建审批记录
         # （签名：task_id, reason -> approval_id）。不注入时，一旦请求审批就报错
         # （fail closed：宁可失败，也不能假装批准过）。
@@ -61,7 +96,6 @@ class AgentFCPersistentExecutor:
         # 无进展检测：连续多轮拿不到新信息就强制收尾（阶段 1 任务 1-F 的落地）
         self.progress_detector = NoProgressDetector()
         # 上下文工程：大工具输出截断 + 接近窗口时按工具配对安全边界压缩早期历史
-        cfg = get_settings()
         self.max_tool_output_chars = (
             cfg.max_tool_output_chars if max_tool_output_chars is None else max_tool_output_chars
         )
@@ -76,6 +110,10 @@ class AgentFCPersistentExecutor:
         self.truncation_count = 0
         self.compaction_count = 0
         self._last_compacted_msg_count = -1
+        # Phase 1 L1 短期记忆：通过对象 id 追踪每条持久化消息组对应的 step iteration，
+        # 压缩后将高水位摘要落库到 tasks.compaction_checkpoint_json，resume 零重复压缩。
+        self._message_step_iter: dict[int, int] = {}
+        self._compacted_up_to_iteration: int = 0
 
     def _get_connection(self):
         """获取数据库连接（统一走 app.db，带 busy_timeout + WAL，避免并发写锁冲突）"""
@@ -103,36 +141,49 @@ class AgentFCPersistentExecutor:
         )
         return base + self.APPROVAL_RULE
 
-    def _tools_kwargs(self) -> dict:
-        """构造传给 LLM 的工具参数（阶段 5-E：按角色裁剪工具集）。
-
-        - self.tool_names is None → 全部工具（兼容阶段 1-4 的老调用）；
-        - 按名字过滤后还有工具 → {"tools": [...]}；
-        - 过滤后为空（如 writer 角色）→ 返回空字典，**完全省略 tools 参数**。
-
-        为什么"没有工具"要省略、而不是传 `tools=[]`（2026-09-17 实测验过）：
-        - OpenAI 官方接口会 400：`Invalid 'tools': expected an array with at least
-          one element, but received an empty array`；
-        - **DeepSeek 兼容层实测是容忍的**（传 tools=[] 照样返回成功），
-          但这是未文档化的宽容行为，不能当成契约来依赖；
-        - 所以省略该参数是唯一跨厂商都安全的写法——按最严格的接口写代码。
-        """
-        # 阶段 6-D：控制面工具（请求人工审批）和业务工具分开算 ——
-        # 它是"所有角色的通用能力"，不该被角色档案的工具裁剪掉：
-        # 恰恰是 writer 这种"要对外发布"的角色最需要它。
+    def _allowed_business_tool_names(self) -> set[str] | None:
+        """返回当前角色被授权的业务工具集合；None 表示未限制（全量业务工具）。"""
         if self.tool_names is None:
-            selected = list(TOOL_SCHEMAS)
-        else:
-            selected = [
-                schema for schema in TOOL_SCHEMAS
-                if schema["function"]["name"] in self.tool_names
-            ]
+            return None
+        return set(match_tool_patterns(self.tool_names, self.tool_registry.list_names()))
+
+    def _check_profile_tool_permission(self, tool_name: str) -> str | None:
+        """执行期角色工具硬隔离：防止模型幻觉或注入后越权调用未授权工具。"""
+        if tool_name == "read_tool_output":
+            return None
+        if self.enable_blackboard and tool_name in ("read_artifact", "write_artifact"):
+            return None
+        allowed = self._allowed_business_tool_names()
+        if allowed is not None and tool_name not in allowed:
+            return f"错误：当前角色未被授权调用工具 '{tool_name}'。可用工具：{sorted(allowed)}"
+        return None
+
+    def _make_tool_context(self, iteration: int = 0) -> ToolExecutionContext:
+        return ToolExecutionContext(
+            task_id=self.task_id,
+            workflow_id=self.workflow_id,
+            node_id=self.node_id,
+            agent_type=self.agent_type,
+            iteration=iteration,
+            approved_signatures=frozenset(self._approved_signatures),
+        )
+
+    def _tools_kwargs(self) -> dict:
+        """构造传给 LLM 的工具参数（阶段 5-E + Phase 0 通配权限支持）。
+
+        - self.tool_names is None → 全部已注册业务工具；
+        - self.tool_names 含精确名或 glob 通配符（如 `mcp__rag__*`、`deepseek_*`）→ 解析后按稳定顺序返回；
+        - 控制面工具 `request_human_approval` 始终挂载；有业务工具时第 0 轮静态挂载 `read_tool_output`。
+        """
+        selected = self.tool_registry.list_schemas(self.tool_names)
         control_tools = [REQUEST_APPROVAL_TOOL]
         # KV-Cache 前缀保护（对标 Manus / Anthropic Context Engineering）：
         # 只要角色拥有业务工具，就从第 0 轮静态挂载 read_tool_output，绝不在任务中途
         # 发生截断后才动态追加 tools schema —— 否则会在上下文最肥的一轮瞬间击穿前缀缓存。
         if selected:
             control_tools.append(READ_TOOL_OUTPUT_TOOL)
+        if self.enable_blackboard and self.workflow_id:
+            control_tools.extend([READ_ARTIFACT_TOOL, WRITE_ARTIFACT_TOOL])
         return {"tools": selected + control_tools}
 
     @staticmethod
@@ -150,11 +201,17 @@ class AgentFCPersistentExecutor:
             return None, "工具参数必须是 JSON 对象，请修正后重试。"
         return parsed, None
 
-    def _call_tool(self, tool_name: str, tool_args: dict) -> str:
-        """执行工具调用"""
+    def _call_tool(
+        self,
+        tool_name: str,
+        tool_args: dict,
+        *,
+        iteration: int = 0,
+    ) -> tuple[str, dict[str, Any]]:
+        """通过 ToolRegistry 执行单个工具调用，返回 (output_text, validated_args)。"""
         if tool_name == "read_tool_output":
             try:
-                return read_persisted_tool_output(
+                output = read_persisted_tool_output(
                     self.db_path,
                     self.task_id,
                     step=tool_args.get("step"),
@@ -163,17 +220,61 @@ class AgentFCPersistentExecutor:
                     limit=tool_args.get("limit", 2000),
                     max_limit=max(2000, self.max_tool_output_chars),
                 )
+                return output, tool_args
             except Exception as e:
-                return f"工具执行出错: {str(e)}"
+                return f"工具执行出错: {str(e)}", tool_args
 
-        if tool_name not in TOOLS:
-            return f"错误：工具 '{tool_name}' 不存在。可用工具：{list(TOOLS.keys())}"
+        if tool_name == "read_artifact":
+            if not self.enable_blackboard or not self.workflow_id:
+                return "错误：当前任务未启用工作流共享黑板。", tool_args
+            try:
+                store = ArtifactStore(self.db_path)
+                output = store.read_artifact_text(
+                    tool_args.get("artifact_id"),
+                    workflow_id=self.workflow_id,
+                    section=tool_args.get("section"),
+                    offset=tool_args.get("offset", 0),
+                    limit=tool_args.get("limit", 3000),
+                )
+                return output, tool_args
+            except Exception as e:
+                return f"工具执行出错: {str(e)}", tool_args
 
-        try:
-            result = TOOLS[tool_name](**tool_args)
-            return result
-        except Exception as e:
-            return f"工具执行出错: {str(e)}"
+        if tool_name == "write_artifact":
+            if not self.enable_blackboard or not self.workflow_id:
+                return "错误：当前任务未启用工作流共享黑板。", tool_args
+            try:
+                content = tool_args.get("content")
+                if content is None:
+                    return "错误：write_artifact 缺少必填参数 content。", tool_args
+                store = ArtifactStore(self.db_path)
+                saved = store.save_artifact(
+                    self.workflow_id,
+                    self.node_id or "task",
+                    content,
+                    task_id=self.task_id,
+                    artifact_type=str(tool_args.get("artifact_type") or "document"),
+                    title=tool_args.get("title"),
+                    summary=tool_args.get("summary"),
+                    citations=tool_args.get("citations"),
+                )
+                return (
+                    f"已写入工作流共享黑板：artifact_id={saved['id']} | "
+                    f"type={saved['artifact_type']} | v{saved['version']}"
+                ), tool_args
+            except Exception as e:
+                return f"工具执行出错: {str(e)}", tool_args
+
+        perm_err = self._check_profile_tool_permission(tool_name)
+        if perm_err is not None:
+            return perm_err, tool_args
+
+        ctx = self._make_tool_context(iteration=iteration)
+        with scoped_db_path(self.db_path):
+            exec_result = self.tool_registry.execute(
+                tool_name, tool_args, ctx=ctx, enforce_policy=True
+            )
+        return exec_result.output, (exec_result.validated_args or tool_args)
 
     def _record_compaction_usage(
         self, input_tokens: int, output_tokens: int, cached_input_tokens: int = 0
@@ -234,6 +335,92 @@ class AgentFCPersistentExecutor:
             return text, cls._extract_usage_detail(raw_result)
         return str(raw_result or "").strip(), (0, 0, 0)
 
+    def _call_llm(
+        self,
+        full_messages: list[Any],
+        *,
+        include_tools: bool = True,
+        max_tokens: int | None = None,
+        role: str | None = None,
+        tier: str | None = None,
+    ) -> Any:
+        """统一模型调用入口：优先走双协议 LLMGateway，同时兼容旧 OpenAI SDK / FakeClient。"""
+        tools_kw = self._tools_kwargs() if include_tools else {}
+        if hasattr(self.llm_client, "complete"):
+            return self.llm_client.complete(
+                messages=full_messages,
+                tools=tools_kw.get("tools"),
+                role=role if role is not None else self.agent_type,
+                tier=tier if tier is not None else self.model_tier,
+                override_model=self._explicit_model,
+                max_tokens=max_tokens if max_tokens is not None else self.max_tokens,
+            )
+        effective_max_tokens = (
+            max_tokens
+            if max_tokens is not None
+            else (self.max_tokens if self.max_tokens is not None else 1024)
+        )
+        return self.llm_client.chat.completions.create(
+            model=self.model,
+            messages=full_messages,
+            max_tokens=effective_max_tokens,
+            **tools_kw,
+        )
+
+    def _response_model_and_provider(self, response: Any) -> tuple[str | None, str | None]:
+        resp_model = getattr(response, "model", None) or self.model
+        resp_provider = getattr(response, "provider", None) or self.provider
+        return resp_model, resp_provider
+
+    def _record_task_model(self, model: str | None, provider: str | None) -> None:
+        if not self.task_id or (not model and not provider):
+            return
+        conn = self._get_connection()
+        try:
+            conn.execute(
+                "UPDATE tasks SET model = COALESCE(?, model), provider = COALESCE(?, provider) "
+                "WHERE id = ?",
+                (model, provider, self.task_id),
+            )
+            conn.commit()
+        except Exception:  # noqa: BLE001 —— 兼容未迁移的极简旧测试表
+            pass
+        finally:
+            conn.close()
+
+    def _save_compaction_checkpoint(
+        self,
+        up_to_iteration: int,
+        summary: str,
+        *,
+        compacted_groups: int,
+        before_chars: int,
+        after_chars: int,
+    ) -> None:
+        """Phase 1 L1 短期记忆：把压缩摘要与截止步号持久化，resume() 可直接接续。"""
+        if not self.task_id or up_to_iteration <= 0 or not summary:
+            return
+        checkpoint = {
+            "up_to_iteration": up_to_iteration,
+            "summary": summary,
+            "compacted_groups": compacted_groups,
+            "before_chars": before_chars,
+            "after_chars": after_chars,
+            "updated_at": utc_now_ms(),
+        }
+        conn = self._get_connection()
+        try:
+            conn.execute(
+                "UPDATE tasks SET compaction_checkpoint_json = ?, updated_at = datetime('now') "
+                "WHERE id = ?",
+                (json.dumps(checkpoint, ensure_ascii=False), self.task_id),
+            )
+            conn.commit()
+        except Exception:  # noqa: BLE001 —— 兼容未迁移的极简旧测试表
+            pass
+        finally:
+            conn.close()
+
     def _summarize_for_compaction(self, transcript: str) -> str:
         """调用摘要器生成早期历史摘要并记录 token 成本；异常由调用方回退确定性摘要。"""
         if self.compaction_summarizer is not None:
@@ -241,22 +428,25 @@ class AgentFCPersistentExecutor:
             summary_text, (in_tok, out_tok, cached_tok) = self._extract_custom_compaction_result(raw_result)
             self._record_compaction_usage(in_tok, out_tok, cached_tok)
             return summary_text
-        response = self.llm_client.chat.completions.create(
-            model=self.model,
-            messages=[
+        response = self._call_llm(
+            [
                 {"role": "system", "content": COMPACTION_SYSTEM_PROMPT},
                 {"role": "user", "content": transcript},
             ],
+            include_tools=False,
             max_tokens=512,
+            role="compactor",
+            tier="fast",
         )
         in_tok, out_tok, cached_tok = self._extract_usage_detail(response)
         self._record_compaction_usage(in_tok, out_tok, cached_tok)
         return (response.choices[0].message.content or "").strip()
 
     def _maybe_compact_messages(self, system_prompt: str, messages: list) -> list:
-        """在调用 LLM 前检查上下文压力；避免同一消息长度下重复死循环压缩。"""
+        """在调用 LLM 前检查上下文压力；避免同一消息长度下重复死循环压缩，并持久化 L1 快照。"""
         if len(messages) == self._last_compacted_msg_count:
             return messages
+        pre_tail_groups = group_atomic_messages(messages[1:]) if len(messages) >= 3 else []
         result = compact_messages(
             system_prompt,
             messages,
@@ -267,12 +457,33 @@ class AgentFCPersistentExecutor:
         if result.compacted:
             self.compaction_count += 1
             self._last_compacted_msg_count = len(result.messages)
+
+            compacted_groups = pre_tail_groups[: result.compacted_groups]
+            max_iter = self._compacted_up_to_iteration
+            for group in compacted_groups:
+                if group:
+                    step_iter = self._message_step_iter.get(id(group[0]))
+                    if step_iter is not None and step_iter > max_iter:
+                        max_iter = step_iter
+            if max_iter > 0:
+                self._compacted_up_to_iteration = max_iter
+                if len(result.messages) > 1:
+                    self._message_step_iter[id(result.messages[1])] = max_iter
+                self._save_compaction_checkpoint(
+                    max_iter,
+                    result.summary,
+                    compacted_groups=result.compacted_groups,
+                    before_chars=result.before_chars,
+                    after_chars=result.after_chars,
+                )
+
             logger.info(
                 "context_compacted",
                 extra={
                     "before_chars": result.before_chars,
                     "after_chars": result.after_chars,
                     "compacted_groups": result.compacted_groups,
+                    "up_to_iteration": max_iter,
                 },
             )
             return result.messages
@@ -366,15 +577,19 @@ class AgentFCPersistentExecutor:
     def _save_step(self, iteration: int, step_type: str, tool_name: str = None,
                    tool_args: dict = None, observation: str = None, answer: str = None,
                    llm_message = None, input_tokens: int = 0, output_tokens: int = 0,
-                   started_at: str = None, cached_input_tokens: int = 0):
+                   started_at: str = None, cached_input_tokens: int = 0,
+                   model: str | None = None, provider: str | None = None):
         """保存步骤到数据库
 
         Args:
             llm_message: LLM 的原始 message 对象（含 tool_calls、reasoning_content 等厂商字段）
             input_tokens / output_tokens / cached_input_tokens: 这一步那次 LLM 调用的 token 与缓存命中数
             started_at: **这次 LLM 调用开始**的时刻（阶段 7-C）。
+            model / provider: Phase 1 实际响应的模型与厂商（供多模型精确计费与审计）。
         """
         step_id = str(uuid.uuid4())
+        step_model = model or self.model
+        step_provider = provider or self.provider
         conn = self._get_connection()
         try:
             cursor = conn.cursor()
@@ -382,12 +597,12 @@ class AgentFCPersistentExecutor:
             # 把 LLM message 序列化成 JSON 字符串存储
             llm_message_json = None
             if llm_message:
-                # 转成字典再序列化（message 是 Pydantic 对象，需要先转 dict）
+                # 转成字典再序列化（message 是 Pydantic/Dataclass 对象，需要先转 dict）
                 llm_message_json = json.dumps(llm_message.model_dump() if hasattr(llm_message, 'model_dump') else llm_message)
 
             cursor.execute("""
-                INSERT INTO steps (id, task_id, iteration, type, tool_name, tool_args, observation, started_at, finished_at, llm_message_json, input_tokens, output_tokens, cached_input_tokens)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO steps (id, task_id, iteration, type, tool_name, tool_args, observation, started_at, finished_at, llm_message_json, input_tokens, output_tokens, cached_input_tokens, model, provider)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 step_id,
                 self.task_id,
@@ -402,6 +617,8 @@ class AgentFCPersistentExecutor:
                 input_tokens,
                 output_tokens,
                 cached_input_tokens,
+                step_model,
+                step_provider,
             ))
 
             conn.commit()
@@ -414,6 +631,8 @@ class AgentFCPersistentExecutor:
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "cached_input_tokens": cached_input_tokens,
+            "model": step_model,
+            "provider": step_provider,
         }
         logger.info("step_saved", extra=step_log_extra)
 
@@ -519,6 +738,8 @@ class AgentFCPersistentExecutor:
 
         system_prompt = self._build_system_prompt()
         messages = [{"role": "user", "content": user_input}]
+        self._message_step_iter = {}
+        self._compacted_up_to_iteration = 0
 
         try:
             for iteration in range(self.max_iterations):
@@ -541,19 +762,20 @@ class AgentFCPersistentExecutor:
                 # 两者之差就是这次 LLM 调用的真实延迟（追踪的原始数据）。
                 messages = self._maybe_compact_messages(system_prompt, messages)
                 call_started_at = utc_now_ms()
-                response = self.llm_client.chat.completions.create(
-                    model=self.model,
-                    messages=[{"role": "system", "content": system_prompt}] + messages,
-                    max_tokens=1024,
-                    **self._tools_kwargs(),
+                response = self._call_llm(
+                    [{"role": "system", "content": system_prompt}] + messages,
+                    include_tools=True,
                 )
+                resp_model, resp_provider = self._response_model_and_provider(response)
+                self._record_task_model(resp_model, resp_provider)
                 message = response.choices[0].message
                 # 阶段 7-A + P1：提取 (input, output, cached_input) 三元组用于成本、缓存命中率与闸门
                 usage = self._extract_usage_detail(response)
 
                 result = self._handle_llm_message(
                     message, messages, system_prompt, iteration, self.task_id, usage,
-                    call_started_at,
+                    call_started_at, model=resp_model, provider=resp_provider,
+                    finish_reason=getattr(response, "finish_reason", None),
                 )
                 if result is not None:
                     return result
@@ -574,8 +796,43 @@ class AgentFCPersistentExecutor:
             self._update_task_status("FAILED", f"执行出错: {str(e)}")
             raise
 
+    def _collect_policy_approval_blocks(
+        self, tool_calls: list[Any], iteration: int
+    ) -> list[dict[str, Any]]:
+        """Phase 0 引擎确定性策略门：在执行整批工具之前评估是否命中人工审批门槛。
+
+        只要同一轮任一工具命中 REQUIRE_APPROVAL（如 external_side_effect 或 requires_approval=True），
+        整批 tool_calls 按 fail-closed 挂起等待人类批准，杜绝绕过审批执行副作用工具。
+        """
+        ctx = self._make_tool_context(iteration=iteration)
+        blocked: list[dict[str, Any]] = []
+        for tc in tool_calls:
+            name = tc.function.name
+            if name in ("read_tool_output", "read_artifact", "write_artifact"):
+                continue
+            if self._check_profile_tool_permission(name) is not None:
+                continue
+            parsed_args, parse_err = self._parse_tool_args(tc.function.arguments)
+            if parse_err is not None or parsed_args is None:
+                continue
+            spec, validated_args, decision, validation_err = self.tool_registry.evaluate_policy(
+                name, parsed_args, ctx
+            )
+            if validation_err is not None or spec is None or validated_args is None:
+                continue
+            if decision.action == PolicyAction.REQUIRE_APPROVAL:
+                blocked.append({
+                    "name": spec.name,
+                    "args": validated_args,
+                    "signature": tool_call_signature(spec.name, validated_args),
+                    "reason": decision.reason,
+                    "policy_name": decision.policy_name,
+                    "side_effect": spec.side_effect.value,
+                })
+        return blocked
+
     def _execute_tool_batch(
-        self, tool_calls: list[Any]
+        self, tool_calls: list[Any], *, iteration: int = 0, finish_reason: str | None = None
     ) -> tuple[list[str], list[dict[str, Any]], list[str]]:
         """并发执行同一轮的多个工具调用（保持原始返回顺序，并透传 contextvars 日志上下文）。"""
         prepared: list[tuple[int, str, dict[str, Any], str | None]] = []
@@ -583,6 +840,8 @@ class AgentFCPersistentExecutor:
             name = tc.function.name
             parsed_args, parse_err = self._parse_tool_args(tc.function.arguments)
             if parse_err is not None:
+                if finish_reason in ("length", "max_tokens"):
+                    parse_err += "（检测到本次输出因达到 max_tokens 上限被截断，请精简字段长度，或直接以文本 JSON 输出最终答案而非塞入超长工具参数）"
                 prepared.append((idx, name, {"_raw_arguments": str(tc.function.arguments)}, f"错误：{parse_err}"))
             else:
                 prepared.append((idx, name, parsed_args or {}, None))
@@ -591,28 +850,43 @@ class AgentFCPersistentExecutor:
         obs_by_idx: dict[int, str] = {
             idx: err_msg for idx, _name, _args, err_msg in prepared if err_msg is not None
         }
+        args_by_idx: dict[int, dict[str, Any]] = {
+            idx: args for idx, _name, args, _err in prepared
+        }
 
         if len(valid_items) == 1:
             idx, name, args, _ = valid_items[0]
-            obs_by_idx[idx] = self._call_tool(name, args)
+            output, validated = self._call_tool(name, args, iteration=iteration)
+            obs_by_idx[idx] = output
+            args_by_idx[idx] = validated
         elif len(valid_items) > 1:
             max_workers = min(len(valid_items), 4)
             with ThreadPoolExecutor(max_workers=max_workers) as pool:
                 futures = {}
                 for idx, name, args, _ in valid_items:
                     ctx = contextvars.copy_context()
-                    futures[idx] = pool.submit(ctx.run, self._call_tool, name, args)
+                    futures[idx] = pool.submit(ctx.run, self._call_tool, name, args, iteration=iteration)
                 for idx, fut in futures.items():
-                    obs_by_idx[idx] = fut.result()
+                    output, validated = fut.result()
+                    obs_by_idx[idx] = output
+                    args_by_idx[idx] = validated
+
+        # 一次性审批签名消费：已执行的受控动作消耗本次批准额度，再次调用需重新审批
+        for idx, name, _raw_args, err in prepared:
+            if err is None:
+                sig = tool_call_signature(name, args_by_idx[idx])
+                self._approved_signatures.discard(sig)
 
         tool_names = [name for _idx, name, _args, _err in prepared]
-        tool_args_list = [args for _idx, _name, args, _err in prepared]
+        tool_args_list = [args_by_idx[idx] for idx, _name, _args, _err in prepared]
         observations = [obs_by_idx[idx] for idx, _name, _args, _err in prepared]
         return tool_names, tool_args_list, observations
 
     def _handle_llm_message(
         self, message: Any, messages: list, system_prompt: str, iteration: int,
         task_id: str, usage: tuple[int, ...] = (0, 0, 0), started_at: str = None,
+        *, model: str | None = None, provider: str | None = None,
+        finish_reason: str | None = None,
     ) -> Dict[str, Any] | None:
         in_tok = int(usage[0]) if len(usage) > 0 else 0
         out_tok = int(usage[1]) if len(usage) > 1 else 0
@@ -663,6 +937,8 @@ class AgentFCPersistentExecutor:
                 output_tokens=out_tok,
                 cached_input_tokens=cached_tok,
                 started_at=started_at,
+                model=model,
+                provider=provider,
             )
             self.trajectory.append({
                 "iteration": iteration + 1,
@@ -683,11 +959,72 @@ class AgentFCPersistentExecutor:
                 "iterations": iteration + 1,
             }
 
+        # ---- 情况 0b：Phase 0 引擎确定性策略门（强制 HITL，不依赖 LLM 自觉）----
+        if message.tool_calls:
+            blocked_for_approval = self._collect_policy_approval_blocks(
+                message.tool_calls, iteration=iteration + 1
+            )
+            if blocked_for_approval:
+                if not self.request_approval:
+                    raise RuntimeError(
+                        "工具策略门触发强制人工审批，但未注入 request_approval 回调（fail-closed）。"
+                        "请在初始化 AgentFCPersistentExecutor 时传入 request_approval 参数。"
+                    )
+
+                summaries = [
+                    f"{item['name']}({json.dumps(item['args'], ensure_ascii=False, sort_keys=True)})"
+                    for item in blocked_for_approval
+                ]
+                primary_reason = blocked_for_approval[0]["reason"]
+                approval_reason = f"{primary_reason}（拟执行：{'; '.join(summaries)}）"
+                approval_id = self.request_approval(task_id, approval_reason)
+
+                step_args = {
+                    "approval_id": approval_id,
+                    "triggered_by": "engine_policy",
+                    "reason": approval_reason,
+                    "blocked_tools": blocked_for_approval,
+                }
+                self._save_step(
+                    iteration=iteration + 1,
+                    step_type="approval_request",
+                    tool_name="policy_approval_gate",
+                    tool_args=step_args,
+                    observation="策略拦截：等待人工审批",
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    cached_input_tokens=cached_tok,
+                    started_at=started_at,
+                )
+                self.trajectory.append({
+                    "iteration": iteration + 1,
+                    "type": "approval_request",
+                    "tool_name": "policy_approval_gate",
+                    "tool_args": step_args,
+                    "observation": "策略拦截：等待人工审批",
+                })
+                self._notify_step(self.trajectory[-1])
+
+                self._update_task_status("WAITING_APPROVAL")
+                return {
+                    "success": False,
+                    "task_id": task_id,
+                    "status": "WAITING_APPROVAL",
+                    "approval_id": approval_id,
+                    "policy_triggered": True,
+                    "blocked_tools": [item["name"] for item in blocked_for_approval],
+                    "trajectory": self.trajectory,
+                    "iterations": iteration + 1,
+                }
+
         # ---- 情况 1：调用工具（多工具同轮并发执行，按原始顺序回填配对消息）----
         if message.tool_calls:
             messages.append(message)
+            self._message_step_iter[id(message)] = iteration + 1
 
-            tool_names, tool_args_list, observations = self._execute_tool_batch(message.tool_calls)
+            tool_names, tool_args_list, observations = self._execute_tool_batch(
+                message.tool_calls, iteration=iteration + 1, finish_reason=finish_reason
+            )
             for tool_idx, (tool_call, observation) in enumerate(zip(message.tool_calls, observations)):
                 model_observation, was_truncated = truncate_tool_output(
                     observation,
@@ -726,6 +1063,8 @@ class AgentFCPersistentExecutor:
                 output_tokens=out_tok,
                 cached_input_tokens=cached_tok,
                 started_at=started_at,
+                model=model,
+                provider=provider,
             )
             self.trajectory.append({
                 "iteration": iteration + 1,
@@ -754,6 +1093,8 @@ class AgentFCPersistentExecutor:
                 output_tokens=out_tok,
                 cached_input_tokens=cached_tok,
                 started_at=started_at,
+                model=model,
+                provider=provider,
             )
             self.trajectory.append({
                 "iteration": iteration + 1,
@@ -790,11 +1131,12 @@ class AgentFCPersistentExecutor:
         """
         messages = self._maybe_compact_messages(system_prompt, messages)
         call_started_at = utc_now_ms()                 # 阶段 7-C：强制收尾也是一次真调用
-        response = self.llm_client.chat.completions.create(
-            model=self.model,
-            messages=[{"role": "system", "content": system_prompt}] + messages,
-            max_tokens=1024,
+        response = self._call_llm(
+            [{"role": "system", "content": system_prompt}] + messages,
+            include_tools=False,
         )
+        resp_model, resp_provider = self._response_model_and_provider(response)
+        self._record_task_model(resp_model, resp_provider)
         message = response.choices[0].message
         answer = message.content or "（模型在无工具模式下仍未给出内容）"
         input_tokens, output_tokens, cached_tokens = self._extract_usage_detail(response)
@@ -808,6 +1150,8 @@ class AgentFCPersistentExecutor:
             output_tokens=output_tokens,
             cached_input_tokens=cached_tokens,
             started_at=call_started_at,
+            model=resp_model,
+            provider=resp_provider,
         )
         self.trajectory.append({
             "iteration": step_number,
@@ -841,14 +1185,32 @@ class AgentFCPersistentExecutor:
         conn = self._get_connection()
         cursor = conn.cursor()
 
-        # 1. 读取任务信息
-        cursor.execute("SELECT question, status, max_iterations FROM tasks WHERE id = ?", (task_id,))
-        task_row = cursor.fetchone()
+        # 1. 读取任务信息（含 Phase 1 L1 持久化压缩快照；兼容未迁移旧表）
+        try:
+            cursor.execute(
+                "SELECT question, status, max_iterations, compaction_checkpoint_json "
+                "FROM tasks WHERE id = ?",
+                (task_id,),
+            )
+            task_row = cursor.fetchone()
+            has_checkpoint_col = True
+        except Exception:  # noqa: BLE001
+            cursor.execute(
+                "SELECT question, status, max_iterations FROM tasks WHERE id = ?",
+                (task_id,),
+            )
+            task_row = cursor.fetchone()
+            has_checkpoint_col = False
+
         if not task_row:
             conn.close()
             return {"success": False, "error": f"任务 {task_id} 不存在"}
 
-        question, status, max_iterations = task_row
+        if has_checkpoint_col:
+            question, status, max_iterations, checkpoint_json = task_row
+        else:
+            question, status, max_iterations = task_row
+            checkpoint_json = None
 
         if status == "COMPLETED":
             conn.close()
@@ -892,132 +1254,252 @@ class AgentFCPersistentExecutor:
         completed_steps = cursor.fetchall()
         conn.close()
 
-        # 3. 重建 messages 对话历史（从数据库里的 LLM 原始响应）
+        # 3. 重建 messages 对话历史（优先复用 Phase 1 持久化 L1 压缩快照，避免重复加载与压缩）
         self.task_id = task_id
         self.max_iterations = max_iterations
+        self._approved_signatures = set()
+        self._message_step_iter = {}
+        self._compacted_up_to_iteration = 0
 
         system_prompt = self._build_system_prompt()
-        messages = [{"role": "user", "content": question}]
+        checkpoint_up_to = 0
+        checkpoint_summary = ""
+        checkpoint_groups = 0
+        if checkpoint_json:
+            try:
+                ckpt = json.loads(checkpoint_json)
+                if (
+                    isinstance(ckpt, dict)
+                    and int(ckpt.get("up_to_iteration") or 0) > 0
+                    and str(ckpt.get("summary") or "").strip()
+                ):
+                    checkpoint_up_to = int(ckpt["up_to_iteration"])
+                    checkpoint_summary = str(ckpt["summary"]).strip()
+                    checkpoint_groups = int(ckpt.get("compacted_groups") or 0)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                checkpoint_up_to = 0
 
-        # 记录真正成功恢复的 iteration，不能用 completed_steps 的长度代替。
-        restored_iterations = []
-        restored_trajectory: List[Dict[str, Any]] = []
+        def _rebuild_history(use_checkpoint: bool):
+            rebuilt_messages: list[Any] = [{"role": "user", "content": question}]
+            local_approved: set[str] = set()
+            local_msg_iter: dict[int, int] = {}
+            local_iterations: list[int] = []
+            local_trajectory: List[Dict[str, Any]] = []
+            skipped_count = 0
 
-        for step in completed_steps:
-            iteration, step_type, tool_name, tool_args_json, observation, llm_message_json = step
-
-            # 审批步骤：把人类的决定注入上下文（用 user 消息 —— 这次审批的 tool_call
-            # 没有 tool_call_id 可配对，硬塞 tool 消息会违反配对协议）
-            if step_type == "approval_request":
-                tool_args = json.loads(tool_args_json) if tool_args_json else {}
-                approval_id = tool_args.get("approval_id")
-                if not approval_id:
-                    return {
-                        "success": False,
-                        "error": (
-                            f"任务无法续跑：第 {iteration} 步缺少 approval_id，"
-                            "这是迁移前的旧数据，请重新执行任务或补齐历史消息"
-                        ),
-                    }
-                # 读取审批记录（假设有一个函数 get_approval_status(approval_id)）
-                approval_status, human_reason = self._get_approval_status(approval_id)
-                if approval_status == "APPROVED":
-                    messages.append({
-                        "role": "user",
-                        "content": f"【人工审批】已批准。人类意见：{human_reason or '（无）'}"
-                    })
-                elif approval_status == "REJECTED":
-                    messages.append({
-                        "role": "user",
-                        "content": f"【人工审批】被拒绝。理由：{human_reason or '（无）'}"
-                    })
-                else:
-                    messages.append({
-                        "role": "user",
-                        "content": f"【人工审批】状态未知。请检查审批记录。"
-                    })
-                restored_trajectory.append({
-                    "iteration": iteration,
-                    "type": step_type,
-                    "tool_name": tool_name,
-                    "tool_args": tool_args,
-                    "observation": observation
-                })
-                restored_iterations.append(iteration)
-                continue
-
-            # 缺少原始 assistant 消息时，无法安全重建 tool_call/tool_result 配对。
-            if step_type == "tool_call" and not llm_message_json:
-                return {
-                    "success": False,
-                    "error": (
-                        f"任务无法续跑：第 {iteration} 步缺少 llm_message_json，"
-                        "这是迁移前的旧数据，请重新执行任务或补齐历史消息"
+            if use_checkpoint and checkpoint_up_to > 0 and checkpoint_summary:
+                summary_msg = {
+                    "role": "user",
+                    "content": (
+                        f"【上下文摘要（已从持久化快照恢复第 1~{checkpoint_up_to} 步、"
+                        f"共 {checkpoint_groups or checkpoint_up_to} 组历史，原始工具输出仍保存在步骤表中）】\n"
+                        f"{checkpoint_summary}"
                     ),
                 }
+                rebuilt_messages.append(summary_msg)
+                local_msg_iter[id(summary_msg)] = checkpoint_up_to
 
-            if step_type == "tool_call" and llm_message_json:
-                # 从数据库恢复 LLM 的原始 message 对象
-                llm_message_dict = json.loads(llm_message_json)
+            for step in completed_steps:
+                iteration, step_type, tool_name, tool_args_json, observation, llm_message_json = step
+                in_checkpoint = use_checkpoint and checkpoint_up_to > 0 and iteration <= checkpoint_up_to
 
-                # 重建 assistant 消息（完整的 LLM 响应，含 reasoning_content 等字段）
-                messages.append({
-                    "role": "assistant",
-                    "content": llm_message_dict.get("content"),
-                    "tool_calls": llm_message_dict.get("tool_calls")
-                })
+                # 审批步骤：即便落在快照区间内也必须回放签名状态，但不重复展开历史消息
+                if step_type == "approval_request":
+                    tool_args = json.loads(tool_args_json) if tool_args_json else {}
+                    approval_id = tool_args.get("approval_id")
+                    if not approval_id:
+                        return None, {
+                            "success": False,
+                            "error": (
+                                f"任务无法续跑：第 {iteration} 步缺少 approval_id，"
+                                "这是迁移前的旧数据，请重新执行任务或补齐历史消息"
+                            ),
+                        }, local_approved, local_msg_iter, local_iterations, local_trajectory, skipped_count
+                    approval_status, human_reason = self._get_approval_status(approval_id)
+                    if approval_status == "APPROVED":
+                        blocked_tools = tool_args.get("blocked_tools")
+                        if tool_args.get("triggered_by") == "engine_policy" and isinstance(blocked_tools, list):
+                            approved_desc: list[str] = []
+                            for item in blocked_tools:
+                                if not isinstance(item, dict):
+                                    continue
+                                sig = item.get("signature")
+                                if isinstance(sig, str) and sig:
+                                    local_approved.add(sig)
+                                approved_desc.append(
+                                    f"{item.get('name')}({json.dumps(item.get('args') or {}, ensure_ascii=False, sort_keys=True)})"
+                                )
+                            if not in_checkpoint:
+                                msg = {
+                                    "role": "user",
+                                    "content": (
+                                        f"【人工审批】已批准执行受控工具：{'; '.join(approved_desc)}。"
+                                        f"人类意见：{human_reason or '（无）'}。"
+                                        "本次批准仅对上述完全一致的参数一次性生效，请继续调用该工具完成任务。"
+                                    ),
+                                }
+                                rebuilt_messages.append(msg)
+                                local_msg_iter[id(msg)] = iteration
+                        elif not in_checkpoint:
+                            msg = {
+                                "role": "user",
+                                "content": f"【人工审批】已批准。人类意见：{human_reason or '（无）'}",
+                            }
+                            rebuilt_messages.append(msg)
+                            local_msg_iter[id(msg)] = iteration
+                    elif approval_status == "REJECTED":
+                        if not in_checkpoint:
+                            msg = {
+                                "role": "user",
+                                "content": f"【人工审批】被拒绝。理由：{human_reason or '（无）'}",
+                            }
+                            rebuilt_messages.append(msg)
+                            local_msg_iter[id(msg)] = iteration
+                    elif not in_checkpoint:
+                        msg = {
+                            "role": "user",
+                            "content": "【人工审批】状态未知。请检查审批记录。",
+                        }
+                        rebuilt_messages.append(msg)
+                        local_msg_iter[id(msg)] = iteration
 
-                # 重建 tool 消息：必须和 tool_calls **一一配对**。
-                # 并行调用时 step 里的 observation 是 JSON 数组字符串，按顺序还原；
-                # 单工具调用保持原样（向后兼容老数据）。
-                tool_calls = llm_message_dict.get("tool_calls") or []
-                if len(tool_calls) > 1:
-                    observations = json.loads(observation)
-                else:
-                    observations = [observation]
-                if tool_calls:
-                    for tool_idx, (tool_call, tool_observation) in enumerate(zip(tool_calls, observations)):
-                        model_observation, was_truncated = truncate_tool_output(
-                            tool_observation,
-                            self.max_tool_output_chars,
-                            step=iteration,
-                            tool_index=tool_idx,
-                        )
-                        if was_truncated:
-                            self._has_truncated_output = True
-                            self.truncation_count += 1
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tool_call.get("id"),
-                            "content": model_observation,
-                        })
-                else:
-                    model_observation, was_truncated = truncate_tool_output(
-                        observation,
-                        self.max_tool_output_chars,
-                        step=iteration,
-                        tool_index=0,
-                    )
-                    if was_truncated:
-                        self._has_truncated_output = True
-                        self.truncation_count += 1
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": f"call_{task_id}_{iteration}",
-                        "content": model_observation,
+                    if in_checkpoint:
+                        skipped_count += 1
+                    local_trajectory.append({
+                        "iteration": iteration,
+                        "type": step_type,
+                        "tool_name": tool_name,
+                        "tool_args": tool_args,
+                        "observation": observation,
                     })
+                    local_iterations.append(iteration)
+                    continue
 
-                # 恢复 trajectory
-                tool_args = json.loads(tool_args_json) if tool_args_json else {}
-                restored_trajectory.append({
-                    "iteration": iteration,
-                    "type": step_type,
-                    "tool_name": tool_name,
-                    "tool_args": tool_args,
-                    "observation": observation
-                })
+                if step_type == "tool_call" and not llm_message_json:
+                    return None, {
+                        "success": False,
+                        "error": (
+                            f"任务无法续跑：第 {iteration} 步缺少 llm_message_json，"
+                            "这是迁移前的旧数据，请重新执行任务或补齐历史消息"
+                        ),
+                    }, local_approved, local_msg_iter, local_iterations, local_trajectory, skipped_count
 
-                restored_iterations.append(iteration)
+                if step_type == "tool_call" and llm_message_json:
+                    tool_args = json.loads(tool_args_json) if tool_args_json else {}
+                    if local_approved:
+                        if isinstance(tool_args, list):
+                            try:
+                                names_list = json.loads(tool_name) if tool_name else []
+                            except json.JSONDecodeError:
+                                names_list = [tool_name]
+                            for executed_name, executed_args in zip(names_list, tool_args):
+                                if isinstance(executed_name, str) and isinstance(executed_args, dict):
+                                    local_approved.discard(
+                                        tool_call_signature(executed_name, executed_args)
+                                    )
+                        elif isinstance(tool_name, str) and isinstance(tool_args, dict):
+                            local_approved.discard(
+                                tool_call_signature(tool_name, tool_args)
+                            )
+
+                    if in_checkpoint:
+                        skipped_count += 1
+                    else:
+                        llm_message_dict = json.loads(llm_message_json)
+                        asst_msg = {
+                            "role": "assistant",
+                            "content": llm_message_dict.get("content"),
+                            "tool_calls": llm_message_dict.get("tool_calls"),
+                        }
+                        rebuilt_messages.append(asst_msg)
+                        local_msg_iter[id(asst_msg)] = iteration
+
+                        tool_calls = llm_message_dict.get("tool_calls") or []
+                        if len(tool_calls) > 1:
+                            observations = json.loads(observation)
+                        else:
+                            observations = [observation]
+                        if tool_calls:
+                            for tool_idx, (tool_call, tool_observation) in enumerate(zip(tool_calls, observations)):
+                                model_observation, was_truncated = truncate_tool_output(
+                                    tool_observation,
+                                    self.max_tool_output_chars,
+                                    step=iteration,
+                                    tool_index=tool_idx,
+                                )
+                                if was_truncated:
+                                    self._has_truncated_output = True
+                                    self.truncation_count += 1
+                                rebuilt_messages.append({
+                                    "role": "tool",
+                                    "tool_call_id": tool_call.get("id"),
+                                    "content": model_observation,
+                                })
+                        else:
+                            model_observation, was_truncated = truncate_tool_output(
+                                observation,
+                                self.max_tool_output_chars,
+                                step=iteration,
+                                tool_index=0,
+                            )
+                            if was_truncated:
+                                self._has_truncated_output = True
+                                self.truncation_count += 1
+                            rebuilt_messages.append({
+                                "role": "tool",
+                                "tool_call_id": f"call_{task_id}_{iteration}",
+                                "content": model_observation,
+                            })
+
+                    local_trajectory.append({
+                        "iteration": iteration,
+                        "type": step_type,
+                        "tool_name": tool_name,
+                        "tool_args": tool_args,
+                        "observation": observation,
+                    })
+                    local_iterations.append(iteration)
+
+            return (
+                rebuilt_messages,
+                None,
+                local_approved,
+                local_msg_iter,
+                local_iterations,
+                local_trajectory,
+                skipped_count,
+            )
+
+        (
+            messages,
+            rebuild_error,
+            self._approved_signatures,
+            self._message_step_iter,
+            restored_iterations,
+            restored_trajectory,
+            skipped_steps,
+        ) = _rebuild_history(use_checkpoint=checkpoint_up_to > 0)
+        if rebuild_error is not None:
+            return rebuild_error
+        if checkpoint_up_to > 0 and not is_tool_pairing_balanced(messages):
+            logger.warning("compaction_checkpoint_unbalanced_fallback", extra={"up_to_iteration": checkpoint_up_to})
+            (
+                messages,
+                rebuild_error,
+                self._approved_signatures,
+                self._message_step_iter,
+                restored_iterations,
+                restored_trajectory,
+                skipped_steps,
+            ) = _rebuild_history(use_checkpoint=False)
+            if rebuild_error is not None:
+                return rebuild_error
+        elif checkpoint_up_to > 0:
+            self._compacted_up_to_iteration = checkpoint_up_to
+            logger.info(
+                "compaction_checkpoint_restored",
+                extra={"up_to_iteration": checkpoint_up_to, "skipped_steps": skipped_steps},
+            )
 
         # 4. 条件抢占任务为 RUNNING（调用方未提前 claim_task 时）：
         #    只允许续跑 FAILED、审批通过后的 PENDING，或租约已过期的 RUNNING；
@@ -1077,12 +1559,12 @@ class AgentFCPersistentExecutor:
 
                 messages = self._maybe_compact_messages(system_prompt, messages)
                 call_started_at = utc_now_ms()             # 阶段 7-C：续跑同样要记延迟
-                response = self.llm_client.chat.completions.create(
-                    model=self.model,
-                    messages=[{"role": "system", "content": system_prompt}] + messages,
-                    max_tokens=1024,
-                    **self._tools_kwargs(),
+                response = self._call_llm(
+                    [{"role": "system", "content": system_prompt}] + messages,
+                    include_tools=True,
                 )
+                resp_model, resp_provider = self._response_model_and_provider(response)
+                self._record_task_model(resp_model, resp_provider)
                 message = response.choices[0].message
                 usage = self._extract_usage_detail(response)      # 阶段 7-A + P1：续跑同样记账与缓存命中
 
@@ -1091,7 +1573,8 @@ class AgentFCPersistentExecutor:
                 # （调用方没传时，任务行是 _create_task 建的，id 记在 self.task_id）
                 result = self._handle_llm_message(
                     message, messages, system_prompt, iteration, self.task_id, usage,
-                    call_started_at,
+                    call_started_at, model=resp_model, provider=resp_provider,
+                    finish_reason=getattr(response, "finish_reason", None),
                 )
                 if result is not None:
                     # resume() 的结果里额外带上"从第几轮续跑"，方便调用方观察

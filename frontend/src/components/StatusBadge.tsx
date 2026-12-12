@@ -77,6 +77,11 @@ const ROLE_STYLES: Record<string, string> = {
   researcher: "bg-cyan-500/15 text-cyan-300 border-cyan-500/30",
   analyst: "bg-violet-500/15 text-violet-300 border-violet-500/30",
   writer: "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30",
+  market_intel: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+  media_strategist: "bg-teal-500/15 text-teal-300 border-teal-500/30",
+  creative_director: "bg-indigo-500/15 text-indigo-200 border-indigo-500/35",
+  ad_compliance_auditor: "bg-rose-500/15 text-rose-300 border-rose-500/35",
+  campaign_publisher: "bg-amber-500/15 text-amber-200 border-amber-500/35",
 };
 
 export function RoleBadge({ role }: { role?: AgentRole }) {

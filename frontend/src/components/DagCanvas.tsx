@@ -36,7 +36,7 @@ function AgentDagNode({ data }: NodeProps) {
 
   return (
     <div
-      className={`w-[250px] rounded-xl border bg-slate-900/95 px-3.5 py-3 text-left transition-all hover:border-slate-500 ${borderClass}`}
+      className={`w-[250px] rounded-xl border bg-slate-900/95 px-3.5 py-3 text-left transition-colors hover:border-slate-500 ${borderClass}`}
     >
       <Handle
         type="target"
@@ -58,8 +58,16 @@ function AgentDagNode({ data }: NodeProps) {
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-800/90 pt-2">
         <div className="flex items-center gap-1.5">
           <RoleBadge role={spec.agent_type} />
+          {(state.revision_round ?? 0) > 0 && (
+            <span
+              title="Critic-Revise 修订轮次"
+              className="num-tabular rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-200"
+            >
+              R{state.revision_round}
+            </span>
+          )}
           {state.attempt > 1 && (
-            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+            <span className="num-tabular rounded bg-slate-700/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
               #{state.attempt}
             </span>
           )}
@@ -189,6 +197,10 @@ export function DagCanvas({
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2 w-2 rounded-full bg-emerald-400" />
           已完成
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block w-3 border-t border-dashed border-amber-400" />
+          审校返修边
         </span>
         <span className="text-slate-500">点击节点查看工具调用步骤</span>
       </div>

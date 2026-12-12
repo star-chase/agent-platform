@@ -1,4 +1,4 @@
-"""Agent 角色档案（阶段 5-E）：按 `agent_type` 给执行者不同的 system prompt 和工具集。
+"""Agent 角色档案（阶段 5-E + Phase 0 通配权限升级）：按 `agent_type` 给执行者不同的 system prompt 和工具集。
 
 为什么不让所有 Agent 都用全部工具？（阶段 5 思考题 23，面试高频）
 1. 工具越多，LLM 选错工具的概率越高（选择过载）；
@@ -7,14 +7,18 @@
 3. 权限最小化，和安全原则一致；
 4. 工具 schema 本身占 token，白花钱。
 
-Planner 在拆解 DAG 时会给每个节点标 `agent_type`（researcher / analyst / writer），
-编排器把节点派发成子任务后，worker 按这个类型给执行者装上对应的"人设 + 工具"。
+Phase 0 升级：
+- `AgentProfile.tools` 支持精确工具名与 glob 通配符（如 `mcp__rag__*`、`deepseek_*`），
+  这样动态注册的外部 MCP 工具和领域工具无需逐一硬编码就能按最小权限分配给指定角色。
 """
 
+from __future__ import annotations
+
+from collections.abc import Iterable
 from dataclasses import dataclass
 
-from app.tools import TOOLS
-
+from app.tool_runtime import match_tool_patterns
+from app.tools import DEFAULT_TOOL_REGISTRY, TOOLS
 
 DEFAULT_AGENT_TYPE = "researcher"
 
@@ -25,11 +29,12 @@ class AgentProfile:
 
     name: str
     system_prompt: str
-    tools: tuple[str, ...]  # 工具名，必须是 app.tools.TOOLS 里的键；空元组表示不给工具
+    tools: tuple[str, ...]  # 工具名或通配符模式（如 "mcp__rag__*"）；空元组表示不给业务工具
+    model_tier: str = "balanced"  # Phase 1：模型能力档位（reasoning / balanced / fast）
 
 
 AGENT_PROFILES: dict[str, AgentProfile] = {
-    # 示例（已给出）：调研员——只给 search，职责是搜集和核实信息
+    # 调研员——默认只给离线 search（保持既有测试与离线 Evals 行为稳定）
     "researcher": AgentProfile(
         name="researcher",
         system_prompt=(
@@ -38,6 +43,7 @@ AGENT_PROFILES: dict[str, AgentProfile] = {
             "不要编造数据；查不到就明确说查不到。"
         ),
         tools=("search",),
+        model_tier="fast",
     ),
     "analyst": AgentProfile(
         name="analyst",
@@ -47,6 +53,7 @@ AGENT_PROFILES: dict[str, AgentProfile] = {
             "结论要给出依据，不确定的地方要标注。"
         ),
         tools=("calculator", "search"),
+        model_tier="reasoning",
     ),
     "writer": AgentProfile(
         name="writer",
@@ -55,8 +62,24 @@ AGENT_PROFILES: dict[str, AgentProfile] = {
             "只使用上游提供的事实和数字，不要自行引入新数据，也不要调用任何工具。"
         ),
         tools=(),
+        model_tier="balanced",
     ),
 }
+
+
+def resolve_profile_tools(
+    profile: AgentProfile,
+    available_tools: Iterable[str] | None = None,
+) -> tuple[str, ...]:
+    """把角色的工具声明（精确名 + 通配符模式）解析为当前实际可用的工具名元组。"""
+    if not profile.tools:
+        return ()
+    available = (
+        list(available_tools)
+        if available_tools is not None
+        else DEFAULT_TOOL_REGISTRY.list_names() or list(TOOLS.keys())
+    )
+    return tuple(match_tool_patterns(profile.tools, available))
 
 
 def get_profile(agent_type: str | None) -> AgentProfile:

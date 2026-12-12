@@ -40,6 +40,11 @@ class SQLiteWorkflowStore:
         planner_input_tokens: int = 0,
         planner_output_tokens: int = 0,
         planner_duration_ms: int = 0,
+        planner_model: str | None = None,
+        planner_provider: str | None = None,
+        domain: str = "general",
+        playbook_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> str:
         """创建一个 workflow，返回 workflow_id。
 
@@ -56,8 +61,9 @@ class SQLiteWorkflowStore:
         try:
             conn.execute(
                 "INSERT INTO workflows "
-                "(id, goal, status, dag, budget_usd, planner_input_tokens, planner_output_tokens, planner_duration_ms) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "(id, goal, status, dag, budget_usd, planner_input_tokens, planner_output_tokens, "
+                "planner_duration_ms, planner_model, planner_provider, domain, playbook_id, metadata_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     workflow_id,
                     goal,
@@ -67,6 +73,11 @@ class SQLiteWorkflowStore:
                     int(planner_input_tokens or 0),
                     int(planner_output_tokens or 0),
                     int(planner_duration_ms or 0),
+                    planner_model,
+                    planner_provider,
+                    domain or "general",
+                    playbook_id,
+                    json.dumps(metadata, ensure_ascii=False) if metadata is not None else None,
                 ),
             )
             conn.commit()
@@ -82,7 +93,9 @@ class SQLiteWorkflowStore:
                 "SELECT id, goal, status, dag, final_output, created_at, updated_at, budget_usd, "
                 "COALESCE(planner_input_tokens, 0) AS planner_input_tokens, "
                 "COALESCE(planner_output_tokens, 0) AS planner_output_tokens, "
-                "COALESCE(planner_duration_ms, 0) AS planner_duration_ms "
+                "COALESCE(planner_duration_ms, 0) AS planner_duration_ms, "
+                "planner_model, planner_provider, "
+                "COALESCE(domain, 'general') AS domain, playbook_id, metadata_json "
                 "FROM workflows WHERE id = ?",
                 (workflow_id,),
             ).fetchone()
@@ -92,6 +105,8 @@ class SQLiteWorkflowStore:
             return None
         workflow = dict(row)
         workflow["dag"] = json.loads(workflow["dag"])
+        raw_meta = workflow.pop("metadata_json", None)
+        workflow["metadata"] = json.loads(raw_meta) if raw_meta else {}
         return workflow
 
     def update_workflow_status(
@@ -120,6 +135,7 @@ class SQLiteWorkflowStore:
         upstream_outputs: dict[str, str] | None = None,
         max_iterations: int = 5,
         status: str = "PENDING",
+        revision_round: int = 0,
     ) -> str:
         """为 DAG 的一个节点创建子任务，返回 task_id。
 
@@ -138,11 +154,12 @@ class SQLiteWorkflowStore:
         try:
             conn.execute(
                 "INSERT INTO tasks (id, question, status, max_iterations, workflow_id, node_id, "
-                "depends_on, upstream_outputs) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "depends_on, upstream_outputs, revision_round) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     task_id, question, status, max_iterations, workflow_id, node_id,
                     json.dumps(depends_on, ensure_ascii=False),
                     json.dumps(upstream_outputs or {}, ensure_ascii=False),
+                    int(revision_round or 0),
                 ),
             )
             conn.commit()
@@ -157,10 +174,9 @@ class SQLiteWorkflowStore:
             rows = conn.execute(
                 # rowid 做次级排序键：created_at 只精确到秒，同一秒内建的多条
                 # 尝试顺序不确定——而"最新一次尝试"必须严格按插入顺序判定。
-                # ⚠️ 这串列名是写死的 —— 7-C 加 started_at/finished_at 时必须回来补上，
-                # 否则 trace 里每个节点都显示"耗时为 None"（7-A 的 budget_usd KeyError 同款）。
                 "SELECT rowid, id, node_id, question, status, answer, depends_on, "
-                "upstream_outputs, started_at, finished_at "
+                "upstream_outputs, started_at, finished_at, model, provider, "
+                "COALESCE(revision_round, 0) AS revision_round "
                 "FROM tasks WHERE workflow_id = ? ORDER BY created_at ASC, rowid ASC",
                 (workflow_id,),
             ).fetchall()
@@ -175,29 +191,9 @@ class SQLiteWorkflowStore:
         return tasks
 
     def get_scheduling_state(self, workflow_id: str) -> dict[str, Any]:
-        """汇总调度器需要的全部信息（5-D-3 主循环的唯一数据入口）。
-
-        返回：
-            completed:  最新一次尝试是 COMPLETED 的节点 id 集合
-            failed:     最新一次尝试是 FAILED 的节点 id 集合
-            fatal:      （7-A-2）最新一次尝试是 BUDGET_EXCEEDED 的节点 id 集合。
-                        **确定性失败**：调度器见到就必须判死 workflow，不能重派
-            cancelled:  最新一次尝试是 CANCELLED 的节点 id 集合。
-                        任一节点被取消 -> 调度器将整条 workflow 标为 CANCELLED 并取消其余 PENDING 节点
-            dispatched: 已经建过 task 行的节点 id 集合（含所有状态）
-            outputs:    {节点 id: answer}，只含最新一次尝试 COMPLETED 且有 answer 的
-            attempts:   {节点 id: 已创建的 task 行数}，节点级重试（5-G）要用它
-
-        为什么是"最新一次尝试说了算"（5-G 的关键）：
-        节点重试会**新建**一条 task 行，同一个 node_id 于是可能同时存在
-        FAILED（第 1 次）和 COMPLETED（第 2 次）两条记录。
-        如果还按"扫描所有行、见到 FAILED 就记一笔"，这个节点既在 completed
-        又在 failed，调度器会把已经跑成功的 workflow 判成失败。
-        """
+        """汇总调度器需要的全部信息（保持既定 7 键契约不变）。"""
         conn = self._connect()
         try:
-            # ORDER BY rowid：建行顺序就是尝试的先后顺序，所以最后读到的
-            # 一行天然是这个节点的最新一次尝试。
             rows = conn.execute(
                 "SELECT rowid, node_id, status, answer FROM tasks "
                 "WHERE workflow_id = ? ORDER BY rowid ASC",
@@ -214,11 +210,10 @@ class SQLiteWorkflowStore:
             node_id = row["node_id"]
             dispatched.add(node_id)
             attempts[node_id] = attempts.get(node_id, 0) + 1
-            # 顺序遍历 + 覆盖式更新：最后留下的就是"最新一次尝试"的状态
             if row["status"] == "COMPLETED":
                 completed.add(node_id)
                 failed.discard(node_id)
-                fatal.discard(node_id)      # 7-A-2：四个集合都要互斥，见下面注释
+                fatal.discard(node_id)
                 cancelled.discard(node_id)
                 if row["answer"]:
                     outputs[node_id] = row["answer"]
@@ -229,9 +224,6 @@ class SQLiteWorkflowStore:
                 cancelled.discard(node_id)
                 outputs.pop(node_id, None)
             elif row["status"] == "BUDGET_EXCEEDED":
-                # 7-A-2：确定性失败，单独成 fatal。
-                # 它**不能**同时进 failed：进了 failed 就会被 tick() 当成"还有重试额度"
-                # 重新派发，而超支的节点重试一次还是超支（白烧时间、白写日志）。
                 fatal.add(node_id)
                 completed.discard(node_id)
                 failed.discard(node_id)
@@ -244,10 +236,6 @@ class SQLiteWorkflowStore:
                 fatal.discard(node_id)
                 outputs.pop(node_id, None)
             else:
-                # "最新一次尝试说了算"这条不变式对**四个**集合都要成立：
-                # 每个分支都得把另外三个清掉，否则同一个节点会同时出现在两个集合里 ——
-                # 5-G 就是被这个坑过（既在 completed 又在 failed，调度器把跑成功的
-                # workflow 判成失败）。漏掉 fatal/cancelled.discard 会重现同一个 bug。
                 completed.discard(node_id)
                 failed.discard(node_id)
                 fatal.discard(node_id)
@@ -261,6 +249,38 @@ class SQLiteWorkflowStore:
             "dispatched": dispatched,
             "outputs": outputs,
             "attempts": attempts,
+        }
+
+    def get_revision_state(self, workflow_id: str) -> dict[str, dict[str, int]]:
+        """Phase 2 扩展：按插入单调序追踪每个节点的最新序、最高修订轮次与当前轮尝试次数。"""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT rowid, node_id, COALESCE(revision_round, 0) AS revision_round "
+                "FROM tasks WHERE workflow_id = ? ORDER BY rowid ASC",
+                (workflow_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        latest_seq: dict[str, int] = {}
+        revision_rounds: dict[str, int] = {}
+        round_attempts: dict[str, int] = {}
+        for seq_idx, row in enumerate(rows, start=1):
+            node_id = row["node_id"]
+            if node_id is None:
+                continue
+            rev_round = int(row["revision_round"] or 0)
+            prev_rev = revision_rounds.get(node_id)
+            if prev_rev is None or rev_round != prev_rev:
+                round_attempts[node_id] = 1
+            else:
+                round_attempts[node_id] = round_attempts.get(node_id, 0) + 1
+            revision_rounds[node_id] = max(prev_rev or 0, rev_round)
+            latest_seq[node_id] = seq_idx
+        return {
+            "latest_seq": latest_seq,
+            "revision_rounds": revision_rounds,
+            "round_attempts": round_attempts,
         }
 
     def cancel_pending_tasks(self, workflow_id: str) -> int:
@@ -301,6 +321,53 @@ class SQLiteWorkflowStore:
         finally:
             conn.close()
         return [dict(row) for row in rows]
+
+    def list_recent_summaries(
+        self,
+        limit: int = 20,
+        *,
+        domain: str | None = None,
+        brand_id: str | None = None,
+        allowed_brands: set[str] | frozenset[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """供 API / 前端列表使用：返回摘要 + domain/playbook/brand_id 元信息，并支持租户品牌过滤。"""
+        try:
+            bounded = int(limit)
+        except (TypeError, ValueError):
+            bounded = 20
+        bounded = min(50, max(1, bounded))
+        # 当需要按租户/品牌过滤时多取一些行再做过滤
+        fetch_limit = 200 if (domain or brand_id or allowed_brands is not None) else bounded
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT id, goal, status, budget_usd, COALESCE(domain, 'general') AS domain, "
+                "playbook_id, metadata_json, created_at, updated_at "
+                "FROM workflows ORDER BY created_at DESC LIMIT ?",
+                (fetch_limit,),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        wildcard = allowed_brands is None or "*" in allowed_brands
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            raw_meta = item.pop("metadata_json", None)
+            meta = json.loads(raw_meta) if raw_meta else {}
+            wf_brand = str(meta.get("brand_id") or "").strip() or None
+            wf_domain = str(item.get("domain") or "general")
+            if domain and wf_domain != domain:
+                continue
+            if brand_id and wf_brand != brand_id:
+                continue
+            if not wildcard and (not wf_brand or wf_brand not in allowed_brands):
+                continue
+            item["brand_id"] = wf_brand
+            out.append(item)
+            if len(out) >= bounded:
+                break
+        return out
 
     def list_workflow_ids_by_status(self, status: str) -> list[str]:
         """列出某个状态的所有 workflow id（编排进程用它找出待推进的 workflow）。"""

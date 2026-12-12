@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 from app.config import get_settings
 from app.logging_setup import log_context
+from app.memory import consolidate_completed_workflow
 from app.planner import plan_to_dag
 from app.workflow_runner import (
     CANCELLED,
@@ -117,6 +118,13 @@ class WorkflowOrchestrator:
                             "node_id": node_id,
                             "status": "PENDING",
                         })
+                    # Phase 2：Critic–Revise 审校打回修订事件
+                    for rev in getattr(scheduler, "last_revisions", ()):
+                        self.publish(workflow_id, {
+                            "type": "node_revision_requested",
+                            **rev,
+                        })
+                        logger.info("node_revision_requested", extra=rev)
                     # 挂起等审批的节点单独发事件：否则"等人批"的 workflow 在前端看起来和"卡死"一样
                     for node_id in scheduler.last_waiting_approval:
                         self.publish(workflow_id, {
@@ -131,6 +139,14 @@ class WorkflowOrchestrator:
 
             if status != WAITING:
                 advance.append((workflow_id, status))
+                if status == COMPLETED and getattr(self.store, "db_path", None):
+                    try:
+                        consolidate_completed_workflow(self.store.db_path, workflow_id)
+                    except Exception as exc:  # noqa: BLE001 —— 记忆整合失败不阻塞主流程终态
+                        logger.warning(
+                            "workflow_memory_consolidate_failed",
+                            extra={"workflow_id": workflow_id, "error": str(exc)},
+                        )
                 if status in {COMPLETED, FAILED, CANCELLED}:
                     # 日志和事件分开判：self.publish 可能是 None（离线测试没注入），
                     # 但"流水线走到终态"这件事**无论有没有订阅者都该留痕**。

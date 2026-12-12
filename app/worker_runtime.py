@@ -7,13 +7,16 @@ import uuid
 from typing import Any
 import os
 
+from app.artifacts import ArtifactStore, extract_json_payload
 from app.config import get_settings
 from app.agent_fc_persistent import AgentFCPersistentExecutor
 from app.approvals import create_approval_request
-from app.agent_profiles import AgentProfile, get_profile
-from app.db import connect as connect_db, utc_after_seconds_ms, utc_now_ms
+from app.agent_profiles import AgentProfile
+from app.db import connect as connect_db, scoped_db_path, utc_after_seconds_ms, utc_now_ms
+from app.domains import DEFAULT_DOMAIN_REGISTRY
 from app.events import notify_orchestrator_wake, publish_event, publish_workflow_event
 from app.logging_setup import log_context
+from app.memory import MemoryStore
 
 
 logger = logging.getLogger(__name__)
@@ -142,30 +145,127 @@ class PersistentTaskRuntime:
         finally:
             conn.close()
 
-    def _resolve_profile(self, task: dict[str, Any]) -> AgentProfile | None:
-        """按子任务节点的 agent_type 找出角色档案；查不到返回 None（表示用默认行为）。
-
-        取不到（老任务缺字段 / workflow 不存在 / DAG 里没这个节点）时返回 None，
-        调用方就退回"默认提示词 + 全部工具"。
-        """
+    def _resolve_workflow_node_context(
+        self, task: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
+        """一次查库取回 (node_cfg, domain, workflow_metadata)，兼顾极简旧表无新列场景。"""
         workflow_id = task.get("workflow_id")
         node_id = task.get("node_id")
         if not workflow_id or not node_id:
-            return None
+            return None, "general", {}
         conn = connect_db(self.db_path, row_factory=True)
         try:
-            row = conn.execute(
-                "SELECT dag FROM workflows WHERE id = ?", (workflow_id,)
-            ).fetchone()
+            try:
+                row = conn.execute(
+                    "SELECT dag, COALESCE(domain, 'general') AS domain, metadata_json "
+                    "FROM workflows WHERE id = ?",
+                    (workflow_id,),
+                ).fetchone()
+                has_meta_cols = True
+            except Exception:  # noqa: BLE001
+                row = conn.execute(
+                    "SELECT dag FROM workflows WHERE id = ?", (workflow_id,)
+                ).fetchone()
+                has_meta_cols = False
         finally:
             conn.close()
         if row is None:
-            return None
+            return None, "general", {}
         dag = json.loads(row["dag"])
+        domain = str(row["domain"] or "general") if has_meta_cols else "general"
+        raw_meta = row["metadata_json"] if has_meta_cols else None
+        metadata = json.loads(raw_meta) if raw_meta else {}
         for node in dag.get("nodes", []):
             if node.get("id") == node_id:
-                return get_profile(node.get("agent_type"))
-        return None
+                return node, domain, metadata
+        return None, domain, metadata
+
+    def _resolve_node_config(self, task: dict[str, Any]) -> dict[str, Any] | None:
+        node_cfg, _domain, _meta = self._resolve_workflow_node_context(task)
+        return node_cfg
+
+    def _resolve_profile(self, task: dict[str, Any]) -> AgentProfile | None:
+        """按工作流领域 + 节点 agent_type 找出角色档案；查不到返回 None（表示用默认行为）。"""
+        node_cfg, domain, _meta = self._resolve_workflow_node_context(task)
+        if node_cfg is None:
+            return None
+        return DEFAULT_DOMAIN_REGISTRY.resolve_profile(domain, node_cfg.get("agent_type"))
+
+    def _build_memory_prompt_prefix(self, metadata: dict[str, Any]) -> str:
+        """Phase 3 L3/L4 长期记忆前缀装配：按 brand_id 确定性注入品牌快照与近期审批教训。"""
+        brand_id = str((metadata or {}).get("brand_id") or "").strip()
+        if not brand_id:
+            return ""
+        try:
+            mem_store = MemoryStore(self.db_path)
+            sections: list[str] = []
+            snapshot = mem_store.build_brand_snapshot(brand_id)
+            if snapshot:
+                sections.append(snapshot)
+            lessons = mem_store.search_episodic_memories(
+                brand_id,
+                memory_types=("approval_lesson", "anti_pattern"),
+                limit=3,
+            )
+            if lessons:
+                lesson_lines = [f"【历史人工审批教训（L4 Memory | brand_id={brand_id}）】"]
+                for item in lessons:
+                    lesson_lines.append(f"- {item['title']}：{item['summary']}")
+                sections.append("\n".join(lesson_lines))
+            return "\n\n".join(sections)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("memory_prefix_build_failed", extra={"brand_id": brand_id, "error": str(exc)})
+            return ""
+
+    def _should_enable_blackboard(
+        self, task: dict[str, Any], node_cfg: dict[str, Any] | None
+    ) -> bool:
+        workflow_id = task.get("workflow_id")
+        if not workflow_id:
+            return False
+        if node_cfg and (
+            node_cfg.get("use_blackboard")
+            or node_cfg.get("output_artifact_type")
+            or node_cfg.get("revise_target")
+        ):
+            return True
+        try:
+            return bool(ArtifactStore(self.db_path).get_latest_by_node(workflow_id))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _auto_persist_node_artifact(
+        self,
+        task: dict[str, Any],
+        node_cfg: dict[str, Any] | None,
+        result: dict[str, Any] | None,
+        status: str | None,
+    ) -> None:
+        """若节点启用了 L2 黑板且完成时未手动调用 write_artifact，则自动落盘版本化产物。"""
+        if status != "COMPLETED":
+            return
+        workflow_id = task.get("workflow_id")
+        node_id = task.get("node_id")
+        if not workflow_id or not node_id:
+            return
+        answer = (result or {}).get("answer")
+        if not answer:
+            return
+        store = ArtifactStore(self.db_path)
+        if store.has_artifacts_for_task(task["id"]):
+            return
+        parsed = extract_json_payload(answer)
+        content: Any = parsed if parsed is not None else {"text": answer}
+        artifact_type = (
+            (node_cfg or {}).get("output_artifact_type") or "node_output"
+        )
+        store.save_artifact(
+            workflow_id,
+            node_id,
+            content,
+            task_id=task["id"],
+            artifact_type=str(artifact_type),
+        )
       
 
     def get_status(self, task_id: str) -> str | None:
@@ -255,18 +355,39 @@ class PersistentTaskRuntime:
             def on_step(event):
                 publish_event(task_id, event, client=self.redis_client)
 
-            # 按节点角色装配：writer 拿不到工具，analyst 拿到 calculator+search
-            profile = self._resolve_profile(task)
+            # 按工作流领域 + 节点角色装配，并注入按 brand_id 隔离的 L3/L4 长期记忆前缀
+            node_cfg, domain, workflow_meta = self._resolve_workflow_node_context(task)
+            profile = (
+                DEFAULT_DOMAIN_REGISTRY.resolve_profile(domain, node_cfg.get("agent_type"))
+                if node_cfg is not None
+                else None
+            )
+            enable_blackboard = self._should_enable_blackboard(task, node_cfg)
+            is_gateway = hasattr(self.llm_client, "complete")
+
+            base_prompt = profile.system_prompt if profile else None
+            memory_prefix = self._build_memory_prompt_prefix(workflow_meta)
+            if memory_prefix:
+                effective_prompt = (
+                    f"{base_prompt}\n\n{memory_prefix}" if base_prompt else memory_prefix
+                )
+            else:
+                effective_prompt = base_prompt
 
             executor = AgentFCPersistentExecutor(
                 llm_client=self.llm_client,
-                model=get_settings().deepseek_model,
+                model=None if is_gateway else get_settings().deepseek_model,
                 max_iterations=task["max_iterations"],
                 db_path=self.db_path,
                 on_step=on_step,
                 should_stop=lambda: self.should_stop(task_id),
-                system_prompt=profile.system_prompt if profile else None,
+                system_prompt=effective_prompt,
                 tool_names=profile.tools if profile else None,
+                workflow_id=task.get("workflow_id"),
+                node_id=task.get("node_id"),
+                agent_type=profile.name if profile else None,
+                model_tier=profile.model_tier if profile else "balanced",
+                enable_blackboard=enable_blackboard,
                 # 阶段 6-D：Agent 自己请求人工审批时，用它建审批记录
                 request_approval=lambda requested_task_id, reason: create_approval_request(
                     self.db_path, requested_task_id, task.get("workflow_id"),
@@ -280,10 +401,11 @@ class PersistentTaskRuntime:
             self._mark_task_started(task_id)
             hb_stop, hb_thread = self._start_heartbeat(task_id)
             try:
-                if self._has_steps(task_id):
-                    result = executor.resume(task_id, claimed=True)
-                else:
-                    result = executor.run(task["question"], task_id=task_id, claimed=True)
+                with scoped_db_path(self.db_path):
+                    if self._has_steps(task_id):
+                        result = executor.resume(task_id, claimed=True)
+                    else:
+                        result = executor.run(task["question"], task_id=task_id, claimed=True)
             finally:
                 hb_stop.set()
                 hb_thread.join(timeout=1.0)
@@ -292,6 +414,8 @@ class PersistentTaskRuntime:
                 self._clear_lease(task_id)
 
             status = self.get_status(task_id)
+            if enable_blackboard:
+                self._auto_persist_node_artifact(task, node_cfg, result, status)
             logger.info("task_completed", extra={"status": status})
 
             if task.get("workflow_id"):

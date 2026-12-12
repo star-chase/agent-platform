@@ -49,6 +49,36 @@ class DAG:
         if processed != len(self.nodes):
             raise CycleDetectedError("DAG 中存在循环依赖")
 
+    def ancestors(self, node_id: str) -> set[str]:
+        """返回 node_id 的全部直接和间接前置依赖节点集合（不含自身）。"""
+        if node_id not in self.nodes:
+            raise DAGError(f"节点不存在：{node_id}")
+        visited: set[str] = set()
+        stack = list(self.dependencies[node_id])
+        while stack:
+            current = stack.pop()
+            if current in visited:
+                continue
+            visited.add(current)
+            stack.extend(self.dependencies.get(current, ()))
+        return visited
+
+    def descendants(self, node_id: str) -> set[str]:
+        """返回直接或间接依赖 node_id 的全部下游节点集合（不含自身）。"""
+        if node_id not in self.nodes:
+            raise DAGError(f"节点不存在：{node_id}")
+        visited: set[str] = set()
+        stack = [nid for nid, deps in self.dependencies.items() if node_id in deps]
+        while stack:
+            current = stack.pop()
+            if current in visited:
+                continue
+            visited.add(current)
+            for nid, deps in self.dependencies.items():
+                if current in deps and nid not in visited:
+                    stack.append(nid)
+        return visited
+
     def ready_nodes(self, completed: set[str]) -> list[str]:
         """返回依赖全部完成、且自身未完成的节点。"""        
         unknown = completed - self.nodes.keys()

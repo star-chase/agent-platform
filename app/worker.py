@@ -5,9 +5,9 @@ import os
 from typing import Any, Callable
 
 from dotenv import load_dotenv
-from openai import OpenAI
 
 from app.config import get_settings
+from app.llm import LLMGateway
 from app.logging_setup import log_context
 from app.queue import dequeue_task
 
@@ -109,6 +109,7 @@ def install_signal_handlers(worker: Worker) -> None:
 
 def main() -> None:
     """组装真实依赖并启动后台 Worker。"""
+    from app.db import get_db_path
     from app.queue import get_redis_client
     from app.worker_runtime import PersistentTaskRuntime
     from app.config import describe_settings
@@ -133,12 +134,9 @@ def main() -> None:
         logger.info("mcp_tools_registered", extra={"tools": mcp_tools})
     atexit.register(shutdown_mcp_clients)
     redis_client = get_redis_client()
-    llm_client = OpenAI(
-        api_key=settings.deepseek_api_key,
-        base_url=settings.deepseek_base_url,
-    )
+    llm_client = LLMGateway.from_settings(settings)
     runtime = PersistentTaskRuntime(
-        db_path=settings.database_path,
+        db_path=get_db_path(),
         redis_client=redis_client,
         llm_client=llm_client,
     )

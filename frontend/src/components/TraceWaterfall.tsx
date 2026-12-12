@@ -74,7 +74,7 @@ export function TraceWaterfall({ trace, cost, onSelectNode }: TraceWaterfallProp
             <div className="mt-2.5">
               <div className="relative h-2 overflow-hidden rounded-full bg-slate-800">
                 <div
-                  className={`h-full rounded-full transition-all ${
+                  className={`h-full rounded-full transition-[width] ${
                     gateReached
                       ? "bg-rose-500"
                       : pct >= 70
@@ -158,6 +158,43 @@ export function TraceWaterfall({ trace, cost, onSelectNode }: TraceWaterfallProp
           </div>
         </div>
       </div>
+
+      {/* 多模型分摊成本明细（Phase 1/5 O/ + A/ 混合路由） */}
+      {cost?.by_model && Object.keys(cost.by_model).length > 0 && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+          <div className="mb-2.5 text-xs font-semibold text-slate-200">
+            多模型成本分摊（by_model）
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left font-mono text-xs">
+              <thead>
+                <tr className="border-b border-slate-800 text-[11px] text-slate-500">
+                  <th className="pb-2 pr-3 font-medium">模型</th>
+                  <th className="pb-2 pr-3 font-medium">Input / Output</th>
+                  <th className="pb-2 pr-3 font-medium">Cache 命中</th>
+                  <th className="pb-2 text-right font-medium">费用 (USD)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70 text-slate-300">
+                {Object.entries(cost.by_model).map(([modelName, stats]) => (
+                  <tr key={modelName}>
+                    <td className="py-2 pr-3 text-indigo-300">{modelName}</td>
+                    <td className="num-tabular py-2 pr-3">
+                      {formatTokens(stats.input_tokens)} / {formatTokens(stats.output_tokens)}
+                    </td>
+                    <td className="num-tabular py-2 pr-3 text-emerald-300">
+                      {formatTokens(stats.cached_input_tokens)}
+                    </td>
+                    <td className="num-tabular py-2 text-right text-slate-100">
+                      {formatUsd(stats.cost_usd)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* 瀑布流时间线 */}
       <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">

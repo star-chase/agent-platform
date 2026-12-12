@@ -45,10 +45,37 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    # ---- DeepSeek ----
+    # ---- DeepSeek（默认 O/ OpenAI 兼容端点；同时也提供 A/ Anthropic 兼容端点）----
     deepseek_api_key: str | None = None
     deepseek_base_url: str = "https://api.deepseek.com/v1"
+    deepseek_anthropic_base_url: str = "https://api.deepseek.com/anthropic"
     deepseek_model: str = "deepseek-v4-flash"
+    deepseek_tools_timeout_seconds: float = 30.0
+
+    # ---- OpenAI 兼容协议（O/）----
+    openai_api_key: str | None = None
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_model: str = "gpt-4.1-mini"
+
+    # ---- Anthropic Messages 协议（A/）----
+    anthropic_api_key: str | None = None
+    anthropic_base_url: str = "https://api.anthropic.com"
+    anthropic_model: str = "claude-sonnet-4-5"
+    anthropic_version: str = "2023-06-01"
+
+    # ---- LLM 网关路由、重试与价格扩展（Phase 1）----
+    # llm_default_provider: deepseek | openai | anthropic | deepseek_anthropic
+    llm_default_provider: str = "deepseek"
+    llm_default_max_tokens: int = 4096
+    llm_timeout_seconds: float = 60.0
+    llm_max_retries: int = 2
+    llm_retry_base_delay: float = 0.5
+    # JSON 对象：按角色名（planner / writer / ...）或能力档位（reasoning / balanced / fast）配置路由或降级链
+    llm_role_routes: str | None = None
+    # JSON 数组：全局 Fallback 备选路由链
+    llm_fallback_routes: str | None = None
+    # JSON 对象：自定义或覆盖模型价格表（美元 / 1M tokens）
+    llm_model_prices_json: str | None = None
 
     # ---- 存储 ----
     # DATABASE_URL 有值 → PostgreSQL；否则用 DATABASE_PATH 指向的 SQLite 文件。
@@ -78,11 +105,32 @@ class Settings(BaseSettings):
     context_char_budget: int = 24000
     compaction_trigger_ratio: float = 0.8
 
+    # ---- 广告工作台外部投放 Webhook（Phase 3，可选；留空则走确定性沙箱回执）----
+    ad_publish_webhook_url: str | None = None
+    ad_publish_webhook_timeout_seconds: float = 15.0
+
+    # ---- Phase 5：可选 API Key 鉴权、品牌租户隔离与素材上传限制 ----
+    # 留空 = 鉴权关闭（本地开发默认）；支持逗号分隔 Key 列表或 JSON 租户映射
+    api_auth_keys: str | None = None
+    max_material_upload_bytes: int = 262144
+
     # ---- 日志 ----
     # 留空 = 只写 stdout（容器里的标准做法）。本地设成 agent.log 方便 grep。
     log_path: str | None = None
 
-    @field_validator("deepseek_api_key", "database_url", "log_path", mode="after")
+    @field_validator(
+        "deepseek_api_key",
+        "openai_api_key",
+        "anthropic_api_key",
+        "llm_role_routes",
+        "llm_fallback_routes",
+        "llm_model_prices_json",
+        "ad_publish_webhook_url",
+        "api_auth_keys",
+        "database_url",
+        "log_path",
+        mode="after",
+    )
     @classmethod
     def _blank_means_unset(cls, value: str | None) -> str | None:
         """把空字符串归一成 None。
@@ -138,6 +186,15 @@ def describe_settings(settings: Settings | None = None) -> dict[str, object]:
         "deepseek_base_url": settings.deepseek_base_url,
         "deepseek_model": settings.deepseek_model,
         "deepseek_api_key_set": bool(settings.deepseek_api_key),
+        "openai_base_url": settings.openai_base_url,
+        "openai_model": settings.openai_model,
+        "openai_api_key_set": bool(settings.openai_api_key),
+        "anthropic_base_url": settings.anthropic_base_url,
+        "anthropic_model": settings.anthropic_model,
+        "anthropic_api_key_set": bool(settings.anthropic_api_key),
+        "llm_default_provider": settings.llm_default_provider,
+        "llm_role_routes_configured": bool(settings.llm_role_routes),
+        "llm_fallback_routes_configured": bool(settings.llm_fallback_routes),
         "dialect": settings.dialect,
         "database_url": settings.database_url,
         "database_path": None if settings.database_url else settings.database_path,
@@ -146,6 +203,7 @@ def describe_settings(settings: Settings | None = None) -> dict[str, object]:
         "stale_task_minutes": settings.stale_task_minutes,
         "orphan_task_recovery_seconds": settings.orphan_task_recovery_seconds,
         "mcp_servers_configured": bool(settings.mcp_servers),
+        "api_auth_enabled": bool(settings.api_auth_keys),
         "log_path": settings.log_path,
         "pid": os.getpid(),
     }

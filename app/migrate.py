@@ -39,7 +39,7 @@ def main() -> None:
 
     conn = connect()
     try:
-        ensure_schema(conn)
+        ensure_schema(conn, force=True)
     finally:
         conn.close()
 

@@ -182,7 +182,14 @@ def read_persisted_tool_output(
 def _get_role(msg: Any) -> str:
     if isinstance(msg, dict):
         return str(msg.get("role", ""))
-    return str(getattr(msg, "role", ""))
+    role = getattr(msg, "role", None)
+    if role:
+        return str(role)
+    if hasattr(msg, "model_dump"):
+        dumped = msg.model_dump()
+        if isinstance(dumped, dict) and dumped.get("role"):
+            return str(dumped["role"])
+    return ""
 
 
 def _get_content(msg: Any) -> str:

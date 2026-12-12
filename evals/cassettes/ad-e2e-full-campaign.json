@@ -1,0 +1,604 @@
+{
+  "version": 1,
+  "scenario_id": "ad-e2e-full-campaign",
+  "recorded_at": "2026-12-12 03:12:27.850",
+  "replayable_tools": [
+    "deepseek_web_fetch",
+    "deepseek_web_search"
+  ],
+  "llm_interactions": [
+    {
+      "index": 0,
+      "role": "market_intel",
+      "tier": "fast",
+      "request_digest": "25e3724febe1a13b",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "tool_calls",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_00_vMj7YVPYcQxNQ3VZ7SPG9341",
+              "type": "function",
+              "function": {
+                "name": "ad_query_brand_memory",
+                "arguments": "{\"brand_id\": \"brand_lumi\", \"query\": \"敏感肌 神经酰胺 小红书 抖音 投放 教训\", \"include_episodic\": true, \"limit\": 6}"
+              }
+            },
+            {
+              "id": "call_01_GE3aI6yRnlmGAigNd5Jl1122",
+              "type": "function",
+              "function": {
+                "name": "ad_search_competitor_intel",
+                "arguments": "{\"query\": \"敏感肌 神经酰胺 修护精华 竞品 小红书 种草 国货\", \"brand_id\": \"brand_lumi\", \"count\": 8}"
+              }
+            },
+            {
+              "id": "call_02_d1XQ8GTagEZE4R1IDSvU8434",
+              "type": "function",
+              "function": {
+                "name": "ad_search_competitor_intel",
+                "arguments": "{\"query\": \"2026 双11 美妆 抖音 小红书 敏感肌 屏障修护 投放趋势\", \"brand_id\": \"brand_lumi\", \"count\": 8}"
+              }
+            }
+          ],
+          "reasoning_content": "The system prompt already contains L3 brand profile, so no need to query brand memory (rule 1 says no need to repeat query when L3 profile is included). But the task says \"请结合 brand_id='brand_lumi' 优先查询品牌档案与 L4 竞品缓存\" — I can include episodic query to get L4 lessons. That's optional but useful. Let me do 1-2 ad_search_competitor_intel calls plus maybe a brand memory for episodic.\n\nLet me make parallel calls: ad_query_brand_memory (include_episodic true, for L4 approval lessons) and ad_search_competitor_intel for xiaohongshu sensitive skin ceramide essence competitors, and one for douyin trends.\n\nI'll do 2 competitor intel searches + 1 brand memory in parallel."
+        },
+        "usage": {
+          "prompt_tokens": 2440,
+          "completion_tokens": 458,
+          "prompt_cache_hit_tokens": 2304,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 1,
+      "role": "market_intel",
+      "tier": "fast",
+      "request_digest": "3c8373eb7e242039",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "tool_calls",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_00_V6EwNm5jZZtGMOO8QIIJ6964",
+              "type": "function",
+              "function": {
+                "name": "read_tool_output",
+                "arguments": "{\"step\": 1, \"tool_index\": 2, \"offset\": 2718, \"limit\": 2200}"
+              }
+            }
+          ],
+          "reasoning_content": "I have good intel. Maybe one more search for competitor specifics (薇诺娜、珀莱雅源力、可复美 pricing/campaign) — I could do a fetch or another search for 抖音 达人 投流 cost. But rules say 1-2 searches; I've used 2. Let me maybe read the truncated content for more trend data? Could be useful: step=1 tool_index=2 offset. Let's read a bit of the truncated part to get more trend detail (抖音 CPI/ROAS benchmarks?). Actually maybe a search for ROAS benchmarks for 小红书/抖音 美妆 would help budget/ROAS測算 — but that's downstream node's job; still differentiation opportunities. I'll do one read of truncated output to grab trend numbers, that's read-only and cheap.\n\nActually let me just read the truncated part of tool_index=2 for detail (contains 2026 double 11 data). That's helpful. And also tool_index=1 truncated? Probably less needed.\n\nI'll read step=1 tool_index=2 offset=2718 limit=2000."
+        },
+        "usage": {
+          "prompt_tokens": 7739,
+          "completion_tokens": 320,
+          "prompt_cache_hit_tokens": 2816,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 2,
+      "role": "market_intel",
+      "tier": "fast",
+      "request_digest": "4cbbbe953e240fb3",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "stop",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "{\"brand_id\":\"brand_lumi\",\"summary\":\"敏感肌为抖音全年刚需词（3.8万，同比+0.2%，传播-12.8%），2026双11周期前移、竞争在营销前链路。竞品被‘香精致红/用量大性价比低/用后干绷’集中拔草，且日系信任透支。露米应走‘第三方实测+无香精水感+¥299中价位’，小红书做困扰词种草、抖音短视频承接，规避‘抗老’红线。\",\"competitors\":[{\"name\":\"薇诺娜 舒敏保湿修护精华\",\"url\":\"https://www.xiaohongshu.com/discovery/item/6824b4ae000000002001c2a2\",\"core_selling_points\":[\"玫瑰痤疮/敏感爆发期可用、快速缓解灼热刺痛\",\"医研心智+皮肤科背书强\",\"用户痛点：单次用量大（一张脸5泵）、活动力度小、性价比低\"]},{\"name\":\"珀莱雅 源力精华（肌源修护）\",\"url\":\"https://www.xiaohongshu.com/discovery/item/69a7ad0500000000230396ad\",\"core_selling_points\":[\"依克多因+泛醇+积雪草+神经酰胺四重屏障配方\",\"水感质地不黏腻、平价大牌性价比\",\"用户痛点：含香精、香味被评为廉价，敏感肌反馈偶发脸颊泛红\"]},{\"name\":\"可复美 重组胶原蛋白肌御修护次抛\",\"url\":\"https://www.xiaohongshu.com/discovery/item/69a7ad0500000000230396ad\",\"core_selling_points\":[\"重组胶原蛋白+依克多因+积雪草+5D玻尿酸\",\"次抛干净卫生、急救场景强\",\"用户痛点：用后干绷明显、必须叠面霜，健康皮感受不到效果\"]},{\"name\":\"润百颜 屏障调理次抛精华液\",\"url\":\"https://www.xiaohongshu.com/discovery/item/69a7ad0500000000230396ad\",\"core_selling_points\":[\"神经酰胺+泛醇+透明质酸+依克多因\",\"修护屏障、温和不刺激，适合脂皮日常/急救\",\"参考价¥379/45ml（对标露米¥299价格带）\"]},{\"name\":\"至本 特安修护肌底液\",\"url\":\"https://www.xiaohongshu.com/discovery/item/6824b4ae000000002001c2a2\",\"core_selling_points\":[\"极致性价比、预算有限人群首选\",\"无香精温和、敏感肌入门\",\"用户痛点：诉求弱的‘无功无过’，存在感低、缺实测背书\"]},{\"name\":\"珂润 润浸保湿精华液\",\"url\":\"https://www.xiaohongshu.com/discovery/item/69a7ad0500000000230396ad\",\"core_selling_points\":[\"神经酰胺功能物质+蓝桉叶提取物\",\"无香精无酒精、干油皮通用\",\"长效锁水、温和修护\"]},{\"name\":\"丝塔芙 舒缓修护精华\",\"url\":\"https://www.xiaohongshu.com/discovery/item/69a7ad0500000000230396ad\",\"core_selling_points\":[\"神经酰胺NP+泛醇B5+积雪草叶\",\"完全水相配方，不喂养马拉色菌、不闷痘\",\"油皮/脂皮夏季友好\"]},{\"name\":\"TUNEMAKERS 渡美 超导神经酰胺美容液\",\"url\":\"https://www.beauty321.com/amp/post/66127\",\"core_selling_points\":[\"单一高浓度成分、可自由叠配的原液心智\",\"神经酰胺+角鲨烷+益生菌强韧屏障\",\"信任风险：核废水事件后国内种草口碑受损、部分用户反馈无感\"]}],\"market_trends\":[\"敏感肌是抖音全年‘刚需词’：2026年11月近30日均值3.8万、环比-1.1%、同比+0.2%，内容指数+3.3%但传播指数-12.8%——需求稳、供给稳，适合‘守份额+做复购’，不宜追热点式爆发投放\",\"2026双11周期明显拉长：10月中旬即启动预售、11月11日后仍有返场，用户搜索前置，品牌词热度被提前透支；大促后复盘应先看需求词（修护/敏感肌）而非品牌词\",\"低预算新品成熟打法是三段式：测试期（5-6月）用尾部KOC+素人10~50篇自然流笔记小样本跑方向、商业流量仅1%；放大期商业流量占比由1.01%提升至54.68%（16.7万→1851万），达人分层向上复用；爆量期跨渠道把小红书验证过的痛点/脚本二创迁移抖音（话题播放超1亿+）\",\"小红书2026年AI搜索按‘肌肤困扰词’分发（如‘敏感肌屏障修护’），围绕具体困扰优化内容的笔记可获自然发现流量，不一定依赖付费放大\",\"高潜力内容赛道已被验证：屏障修护（薄皮泛红发烫）、刷酸搭子（用酸后脱皮兜底）、晒后急救厚敷、妆前打底卡粉急救、懒人精简一瓶多效、分肤质适配对照表（油皮闷痘/玫瑰皮/孕期）\",\"成分科普型短视频与直播是2026抖音最高转化形式之一：能用通俗中文讲清配方科学的品牌转化率更高，稳定3~5条/周本地达人短视频+高频直播承接搜索\",\"小红书笔记生态以‘盘点/实话版评测/拔草’为主导，香精、用量大、活动力度小、用后干绷是最集中的负面标签，成分党会主动核查第三方数据\"],\"differentiation_opportunities\":[\"独家凭据：以 CERT-2026-088 第三方实测（28天修护肌肤屏障、舒缓泛红）做‘28天对比打卡’内容资产，直接对标竞品‘无功无过/无实测’的空档；所有宣称严格限定在该报告范围内，全面规避禁用词‘抗老’及抗皱、初老等擦边表述\",\"感官与安全叙事切两个竞品伤口：无香精（对标珀莱雅被吐槽香味/致红）、水感不干绷（对标可复美用后必须叠面霜），主打‘敏感肌可直接上脸的第一步精华’\",\"价格带定位：¥299 卡在至本（极低价但无背书）与薇诺娜（背书强但活动力度小/用量费）之间，讲‘有实证的中价位’，大促以套装/赠量做价值感而非直接降价\",\"承接日系信任缺口：TUNEMAKERS 核废水事件后国内口碑受损，用‘国产+公开第三方检测编号’建立可验证的信任资产\",\"小红书关键词矩阵围绕困扰词铺开：屏障修护、刷酸搭子、晒后急救、妆前打底、玫瑰皮/脂皮适配对照，抢占AI搜索发现位；抖音侧把高互动笔记脚本二次改编为竖屏短视频+直播演routine\",\"内容形式借力‘实话版盘点/成分科普’生态：以KOC实测日记+成分解读双轨产出，主动回应‘会不会闷痘/有没有香精/能不能长期用’三类高频疑问\"],\"citations\":[\"https://www.xiaohongshu.com/discovery/item/6824b4ae000000002001c2a2\",\"https://www.xiaohongshu.com/discovery/item/69a7ad0500000000230396ad\",\"https://www.xiaohongshu.com/discovery/item/69c367d2000000002202a3ac\",\"https://www.beauty321.com/amp/post/66127\",\"https://www.opp2.com/387553.html\",\"https://cosmeticschinaagency.com/the-growing-popularity-of-k-beauty-in-china-lessons-for-other-cosmetics-brands/\",\"CERT-2026-088\"]}",
+          "reasoning_content": "Enough. Now output the JSON artifact per spec. Include competitors with real URLs from results, market trends with data points, differentiation opportunities referencing brand's claim CERT-2026-088 and forbidden word 抗老 (note: cannot claim anti-aging; competitor 寵愛之名 uses 抗皺 — we must avoid).\n\nCompetitors: 珀莱雅源力精华 (url: xiaohongshu note? better use the beauty321 or xiaohongshu links). I should use real URLs from results only. Options:\n- 薇诺娜舒缓精华 — no dedicated URL; I could reference the xiaohongshu review item URL (same for comparison). Use xiaohongshu discovery item URL for 薇诺娜? The URL is a review. I'll attach URLs from results, noting they are review sources.\n\nLet me structure competitors:\n1. 薇诺娜 舒敏保湿修护精华 — url xiaohongshu item 6824b4ae...; selling points: 玫瑰痤疮可用、快速缓解灼热、超大用量、活动力度小性价比低\n2. 珀莱雅 源力精华 — url 69a7ad05...; 依克多因+泛醇+积雪草+神经酰胺, 水感质地; 缺点：有香精、香味廉价、部分用户泛红\n3. 可复美 胶原棒 — url 69a7ad05; 重组胶原蛋白+依克多因+5D玻尿酸，次抛，屏障修护，缺点：偏干需面霜\n4. 至本 特安肌底液 — 高性价比 50ml ¥81 级, 无功无过\n5. 润百颜 屏障调理次抛 — 神经酰胺+泛醇+透明质酸+依克多因 ¥379/45ml\n6. 珂润 润浸保湿精华液 — 神经酰胺功能物质+蓝桉叶, 无香精无酒精\n7. TUNEMAKERS 渡美超导神经酰胺 — 单成分高浓度, 但核废水事件导致口碑受损（重要机会点：日系信任缺口）\n8. 丝塔芙 舒缓修护精华 — 神经酰胺NP+B5+积雪草，水相不致痘\n\nGood. Market trends: \n- 2026双11周期拉长（10月中预售、11月返场），搜索前置（from opp2/数据文）\n- \"敏感肌\"抖音指数 3.8万，环比-1.1%，同比+0.2%，刚需词：守份额做复购；传播指数-12.8%\n- 内容策略三段式：测试（自然流KOC跑方向）→放大（商业流量占比1%→54.68%，达人+付费）→爆量（跨渠道小红书沉淀迁移抖音，抖音话题播放1亿+）\n- 小红书AI搜索按肌肤困扰词（\"敏感肌屏障修护\"）分发，无需全付费也能被发现 → 铺困扰类关键词\n- K-beauty 成分科普短视频/直播转化高；成分词在xhs搜索（神经酰胺、B5、积雪草）\n- 钠: 竞品篇拔草内容多（香精、用量大、性价比），测评型内容主导\n\nDifferentiation opportunities:\n- 唯一可引用的第三方实测: CERT-2026-088 28天修护屏障+舒缓泛红 → 做\"28天实测\"对比内容，规避\"抗老\"红线（禁用词no_anti_aging，禁写抗老/抗皱）\n- 感官零负担：无香精（对标珀莱雅香味/致红）、水感不闷（对标可复美干绷）\n- 性价比锚点：客单价¥299，对标薇诺娜力度小 vs 至本无功无过 → 打\"有实测背书的中间价位\"\n- 日系信任缺口：TUNEMAKERS 核废水事件 → 强化国产+第三方检测报告\n- 小红书关键词布局\"屏障修护/刷酸搭子/晒后急救/妆前打底\"承接困扰搜索\n- 抖音短视频3-5条/周 + 直播承接\n\ncitations: URLs.\n\nSummary <=100 words. Keep concise. Output pure JSON."
+        },
+        "usage": {
+          "prompt_tokens": 8548,
+          "completion_tokens": 2678,
+          "prompt_cache_hit_tokens": 7936,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 3,
+      "role": "media_strategist",
+      "tier": "reasoning",
+      "request_digest": "0d6a92715d7756cf",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "tool_calls",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_00_dl2W6hpe8cnu4PjSYEIQ2147",
+              "type": "function",
+              "function": {
+                "name": "ad_budget_estimator",
+                "arguments": "{\"total_budget_cny\": 50000, \"target_aov_cny\": 299, \"channels\": [\"xiaohongshu\", \"douyin\"]}"
+              }
+            },
+            {
+              "id": "call_01_PWrZKL2qqikE2F5UXS1t6093",
+              "type": "function",
+              "function": {
+                "name": "ad_query_brand_memory",
+                "arguments": "{\"brand_id\": \"brand_lumi\", \"query\": \"敏感肌 神经酰胺 修护 双11 小红书 抖音 受众\", \"limit\": 8}"
+              }
+            }
+          ],
+          "reasoning_content": "The task: I'm the media strategist. Must call ad_budget_estimator first. Also possibly query brand memory for audience/channel prefs. Let me call both in parallel (independent).\n\nThen output JSON. Budget spending — is that \"花钱\"? The rule says irreversible/external actions require human approval. But here we're just planning, not spending. The instruction says output JSON directly as final answer, no write_artifact needed. So no approval call needed since it's read-only analysis/planning.\n\nLet me call ad_budget_estimator and ad_query_brand_memory in parallel."
+        },
+        "usage": {
+          "prompt_tokens": 2061,
+          "completion_tokens": 301,
+          "prompt_cache_hit_tokens": 1920,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 4,
+      "role": "media_strategist",
+      "tier": "reasoning",
+      "request_digest": "d7dc9e6676a0234f",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "tool_calls",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_00_yXCh9LS5NF1CYKV6Fx6u8512",
+              "type": "function",
+              "function": {
+                "name": "calculator",
+                "arguments": "{\"expression\": \"round(388*299,0)\"}"
+              }
+            },
+            {
+              "id": "call_01_vMIpBer6AXCbwDhuvH0K6843",
+              "type": "function",
+              "function": {
+                "name": "calculator",
+                "arguments": "{\"expression\": \"round(261*299,0)\"}"
+              }
+            }
+          ],
+          "reasoning_content": "Now output refined JSON as final answer. Include competitor insight, budget plan, ROAS, compliance creative pack, compliance review, sandbox publishing plan. But should keep faithful to tool numbers. Also flag need for human approval before actual publishing/spending — but instructions say output JSON directly. I can include a \"human_approval_required\" flag noting that actual launch/spend requires approval. That's fine without calling the tool since we're not executing.\n\nLet me compute some derived numbers with calculator? Total conversions 649, spend per total... Blend ROAS 3.88 → revenue 194,000. 649*299 = 194,051. Fine, consistent.\n\nMaybe check budget shares: 28125/50000 = 56.25%, 21875 = 43.75%. Tool says 56.2/43.7 (rounding).\n\nAudience: no audience memory found. Provide reasonable suggestions.\n\nPhased rhythm: 蓄水期/预热期/爆发期/返场期 split of 50000. Let's compute: 预热 15% = 7500, 预热期... Let's do: 蓄水种草 (10/20-10/31) 30% = 15000; 双11预热爆发 (11/1-11/11) 50% = 25000; 返场 (11/12-11/15) 20% = 10000. And per-channel split within each phase: xiaohongshu 56.2%, douyin 43.7% roughly. I should keep exact tool numbers as authoritative and mark phase split as suggestion (建议), noting that it must be re-estimated via tool.\n\nCompliance: claim must cite CERT-2026-088; forbidden word 抗老 must not appear.\n\nOutput pure JSON. Keep it structured and concise-ish. I'll include derived numbers clearly labeled as derived from tool output.\n\nLet me compute per-channel revenue: xiaohongshu 388*299 = 116,012; douyin 261*299 = 78,039. Total 194,051. Actually estimated_roas 4.12 * 28125 = 115,875. Slight difference due to rounding conversions. I'd better avoid inventing revenue numbers, or label as approximate derived. I'll include estimated_revenue_cny as derived approximations: 115,875 (xh) and 79,687.5 (dy)? Inconsistent. Better: just restate CPA/ROAS and note conversions. Skip revenue, or include \"estimated_gmv_cny_derived\": round(388*299)=116,012 labeled derived. Hmm risk of confusion. I'll include a \"derived\" block with formula note: conversions × AOV. 388*299=116,012; 261*299=78,039; total 194,051. And note ROAS from tool is 4.12/3.57/3.88. Slight discrepancy due to rounding — mention \"以工具 ROAS 为准，GMV 为换算参考\".\n\nLet me run calculator to be safe for a few numbers."
+        },
+        "usage": {
+          "prompt_tokens": 2893,
+          "completion_tokens": 735,
+          "prompt_cache_hit_tokens": 2304,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 5,
+      "role": "media_strategist",
+      "tier": "reasoning",
+      "request_digest": "d7d5324a1681028b",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "stop",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "{\n  \"artifact_type\": \"media_plan\",\n  \"brand_id\": \"brand_lumi\",\n  \"campaign\": \"露米敏感肌神经酰胺修护精华 · 双11 全案投放\",\n  \"objective\": \"双11 期间在小红书和抖音完成「成分实测修护」的心智渗透，并实现可衡量的转化（以 299 元客单价的精华单品成交为目标）\",\n  \"total_budget_cny\": 50000,\n  \"target_aov_cny\": 299,\n  \"channels\": [\"xiaohongshu\", \"douyin\"],\n  \"estimator_source\": \"ad_budget_estimator(total_budget_cny=50000, target_aov_cny=299, channels=['xiaohongshu','douyin'])；以下所有曝光、点击、转化、CPA、ROAS 均为工具返回的确定性数值，未作人工改写\",\n  \"budget_allocation\": {\n    \"blended_cny\": {\n      \"total_budget_cny\": 50000.0,\n      \"estimated_conversions\": 649,\n      \"blended_cpa_cny\": 77.04,\n      \"blended_roas\": 3.88\n    },\n    \"xiaohongshu\": {\n      \"budget_cny\": 28125.0,\n      \"share_pct\": 56.2,\n      \"estimated_impressions\": 432692,\n      \"estimated_clicks\": 12115,\n      \"estimated_conversions\": 388,\n      \"estimated_cpa_cny\": 72.49,\n      \"estimated_roas\": 4.12,\n      \"gmv_reference_derived_cny\": 116012,\n      \"role\": \"种草主阵地：先做成分与实测内容的蓄水，再做搜索卡位承接高意图流量\",\n      \"audience_segments\": [\n        \"成分党 / 敏感肌搜索意图人群\",\n        \"高互动美妆护肤种草人群\"\n      ],\n      \"suggested_targeting\": {\n        \"core\": \"敏感肌、泛红、屏障受损、刷酸后修护等痛点关键词 + 竞品笔记兴趣人群\",\n        \"extended\": \"成分党（神经酰胺/胆固醇/脂肪酸）、孕期与月子期护肤、医美项目术后修护\",\n        \"keyword_focus\": [\"敏感肌修护\", \"神经酰胺精华\", \"泛红舒缓\", \"屏障修护\", \"成分实测\"],\n        \"exclusions\": \"临床治疗类意图词、功效医疗宣称相关词、所有含禁用词“抗老”的表达\"\n      },\n      \"formats\": [\"信息流笔记（测评/空瓶/28天实测图）\", \"搜索竞价（品牌词+品类词+竞品词）\", \"KOC 素人矩阵铺量\", \"达人探店式实测视频\"]\n    },\n    \"douyin\": {\n      \"budget_cny\": 21875.0,\n      \"share_pct\": 43.7,\n      \"estimated_impressions\": 455729,\n      \"estimated_clicks\": 10026,\n      \"estimated_conversions\": 261,\n      \"estimated_cpa_cny\": 83.81,\n      \"estimated_roas\": 3.57,\n      \"gmv_reference_derived_cny\": 78039,\n      \"role\": \"放量转化阵地：短视频做功效测评种草，再用直播间承接成交与复购\",\n      \"audience_segments\": [\n        \"短视频功效测评兴趣人群\",\n        \"直播间高复购护肤人群\"\n      ],\n      \"suggested_targeting\": {\n        \"core\": \"25-40 岁女性，敏感肌/痘敏肌自述标签，护肤类目高活跃购买人群\",\n        \"extended\": \"直播间护肤类目成交人群、成分测评内容互动人群、同类精华竞品观望人群\",\n        \"behavior\": \"短视频完播+成分测评互动、直播间停留≥60s、店铺复购人群相似扩展\",\n        \"exclusions\": \"低质泛流量、非护肤兴趣人群、医疗类兴趣标签\"\n      },\n      \"formats\": [\"达人功效测评短视频\", \"品牌自播间专场\", \"达人直播间双11 混场\", \"千川短视频引流+直播间承接\"]\n    }\n  },\n  \"pacing_plan_suggested\": {\n    \"note\": \"阶段拆分是排期建议，具体预算可在投放中动态调优；如需按阶段再次测算，请再次调用 ad_budget_estimator\",\n    \"phases\": [\n      {\n        \"phase\": \"蓄水种草期\",\n        \"window\": \"10/20 - 10/31\",\n        \"budget_cny\": 15000,\n        \"share_pct\": 30,\n        \"xiaohongshu_cny\": 8437.5,\n        \"douyin_cny\": 6562.5,\n        \"focus\": \"铺开成分实测内容，积累搜索词与人群资产，抖音用小额短视频测试素材的点击率和转化率基准\"\n      },\n      {\n        \"phase\": \"预热爆发期\",\n        \"window\": \"11/01 - 11/11\",\n        \"budget_cny\": 25000,\n        \"share_pct\": 50,\n        \"xiaohongshu_cny\": 14062.5,\n        \"douyin_cny\": 10937.5,\n        \"focus\": \"预算集中到双11 前 3 天与当天；小红书搜索竞价加价抢“敏感肌修护”的品类词，抖音直播时长拉满，千川按 ROAS 出价\"\n      },\n      {\n        \"phase\": \"返场收割期\",\n        \"window\": \"11/12 - 11/15\",\n        \"budget_cny\": 10000,\n        \"share_pct\": 20,\n        \"xiaohongshu_cny\": 5625,\n        \"douyin_cny\": 4375,\n        \"focus\": \"召回加购未付款人群和直播间互动人群，用返场礼机制完成清尾，控制 CPA 不高于工具给出的基线水平\"\n      }\n    ],\n    \"daily_cap_hint\": \"爆发期单日投放不超过总预算的 20%；一旦观察到实际 CPA 高于渠道基线 20% 并持续 2 天，就降预算并换素材\"\n  },\n  \"kpi_thresholds\": {\n    \"baseline_from_tool\": {\n      \"xiaohongshu_cpa_cny\": 72.49,\n      \"douyin_cpa_cny\": 83.81,\n      \"blended_cpa_cny\": 77.04,\n      \"blended_roas\": 3.88\n    },\n    \"alerts\": [\n      \"如果小红书实际 CTR 低于基准 30%，就暂停该素材组，并改用达人实测的 UGC 素材\",\n      \"如果抖音直播间 CVR 连续 2 天低于基准，就暂停千川放量，改为短视频引流，并优化主播话术\",\n      \"如果综合 ROAS 低于 3.0，就冻结 20% 预算，转为只保留高 ROAS 的搜索与直播间承接\"\n    ]\n  },\n  \"competitor_insight\": {\n    \"status\": \"本节点未接入外部竞品数据源，因此以下是根据品类经验得出的假设，需要竞品情报节点补充验证，不把它当作事实引用\",\n    \"hypotheses\": [\n      \"同价位段（200-350 元）的敏感肌修护精华普遍主打「屏障+泛红」双痛点，内容同质化严重，差异点往往落在「实测数据 + 成分浓度透明」\",\n      \"小红书竞品以 KOC 素人实测笔记与成分拆解长图为主要形式，搜索端已出现品牌词拦截的势头\",\n      \"抖音竞品更依赖达人直播混场和短视频「上脸前后对比」，价格机制与赠品组合是成交的决定因素\",\n      \"双11 期间竞品集中在 10/31 与 11/10-11/11 抢量，CPM 会明显上浮，因此蓄水期提前建档可以摊薄获客成本\"\n    ],\n    \"differentiation_angle\": \"用“28天第三方实测”的资质与可验证数据，做「温和科学 + 成分实测背书」的差异化，不打价格战、主打修护证据链\"\n  },\n  \"creative_pack_compliance\": {\n    \"tone\": \"温和科学、成分实测背书（遵循品牌调性）\",\n    \"approved_claims\": [\n      {\n        \"report_id\": \"CERT-2026-088\",\n        \"claim\": \"28天第三方实测帮助修护肌肤屏障、舒缓泛红\",\n        \"usage_rule\": \"所有涉及功效的表达都必须引用本条资质与报告编号，不得自行延伸或加码\"\n      }\n    ],\n    \"forbidden_phrases\": [\n      {\n        \"phrase\": \"抗老\",\n        \"rule\": \"品牌红线禁用词，素材文案、口播、标题、话题标签、评论区置顶均不得出现，含谐音与变体\"\n      }\n    ],\n    \"creatives\": [\n      {\n        \"id\": \"xhs-note-01\",\n        \"channel\": \"xiaohongshu\",\n        \"format\": \"图文笔记（28天实测记录）\",\n        \"headline\": \"敏感肌换季泛红 28 天记录｜神经酰胺修护实测\",\n        \"body_direction\": \"按第 0/7/14/28 天记录泛红与紧绷感的变化，标注「28天第三方实测帮助修护肌肤屏障、舒缓泛红（报告编号 CERT-2026-088）」，成分表与浓度如实展示\",\n        \"cta\": \"评论区回复「修护」获取实测报告详情\",\n        \"compliance_note\": \"仅陈述实测结论，不做疗效承诺，不与其他品牌横向比较\"\n      },\n      {\n        \"id\": \"xhs-search-02\",\n        \"channel\": \"xiaohongshu\",\n        \"format\": \"搜索竞价标题+封面\",\n        \"headline\": \"神经酰胺精华怎么选？敏感肌成分拆解\",\n        \"body_direction\": \"以成分科普切入：神经酰胺+胆固醇+脂肪酸的配比逻辑，配合 CERT-2026-088 的实测结论收口\",\n        \"cta\": \"双11 预售锁定同款\",\n        \"compliance_note\": \"标题不含绝对化用语（最/第一/根治），不出现禁用词\"\n      },\n      {\n        \"id\": \"dy-video-01\",\n        \"channel\": \"douyin\",\n        \"format\": \"达人短视频（功效测评）\",\n        \"headline\": \"敏感肌亲测 28 天：泛红真的淡了\",\n        \"script_direction\": \"开场痛点（换季泛红、上妆卡粉）→ 成分与质地展示 → 28天周期记录 → 引用「28天第三方实测帮助修护肌肤屏障、舒缓泛红（CERT-2026-088）」\",\n        \"cta\": \"点左下角小黄车，双11 预售专享\",\n        \"compliance_note\": \"口播稿需审校，不得出现「抗老」及任何医疗化表述（治疗/消炎/祛红血丝）\"\n      },\n      {\n        \"id\": \"dy-live-02\",\n        \"channel\": \"douyin\",\n        \"format\": \"品牌自播间\",\n        \"headline\": \"双11 敏感肌修护专场\",\n        \"script_direction\": \"主播话术模板：痛点共情 → 成分实测卡片上屏 → 资质编号口播 → 机制与赠品说明\",\n        \"cta\": \"加入购物车，整点下单加赠\",\n        \"compliance_note\": \"直播间背景板与贴片同步审核；不得口播「抗老」「修复受损肌肤疾病」等越界表述\"\n      }\n    ]\n  },\n  \"compliance_review\": {\n    \"status\": \"self_check_passed_with_gate\",\n    \"checks\": [\n      {\"item\": \"功效宣称是否均引用已获批资质\", \"result\": \"pass\", \"detail\": \"全部功效表达统一锚定 CERT-2026-088\"},\n      {\"item\": \"禁用词「抗老」排查\", \"result\": \"pass\", \"detail\": \"4 组素材文案、口播、标题、话题均已排除，并需在发布前再做一次机器词表扫描\"},\n      {\"item\": \"绝对化用语/医疗化表述\", \"result\": \"pass\", \"detail\": \"未使用最/第一/根治/治疗/消炎等表述\"},\n      {\"item\": \"品牌调性一致性\", \"result\": \"pass\", \"detail\": \"温和科学、成分实测背书，无夸张情绪化表达\"}\n    ],\n    \"open_items\": [\n      \"竞品洞察为假设，需竞品情报节点补实数据后更新差异化角度\",\n      \"达人（KOC/KOL）内容需在上线前逐条审核脚本能否引用 CERT-2026-088\"\n    ]\n  },\n  \"sandbox_publish_plan\": {\n    \"mode\": \"sandbox_dry_run\",\n    \"steps\": [\n      \"1. 在沙箱环境按阶段预算（15000/25000/10000）与渠道权重（56.2%/43.7%）创建广告组\",\n      \"2. 上传 4 组创意包，运行合规词表扫描（含「抗老」及变体）与资质引用校验\",\n      \"3. 用工具基线 CPA/ROAS 作为沙箱对账口径，检查出价与预算上限是否匹配\",\n      \"4. 输出沙箱对账单与素材清单，交由人工复核\"\n    ],\n    \"human_approval_required\": true,\n    \"approval_rationale\": \"真实上线涉及对外发布与花钱（预算消耗、外部广告系统写入），属于不可逆对外动作，必须通过 request_human_approval 获得人类批准后才能执行；沙箱内演练不消耗预算，但仍需人工确认创意与话术合规\",\n    \"not_executed\": [\"未创建真实广告计划\", \"未发生任何预算消耗\", \"未对外发布任何素材\", \"未写入任何外部广告系统\"]\n  },\n  \"handoff_notes\": [\n    \"预算与预测数值以 ad_budget_estimator 输出为准，如需按渠道或阶段调整权重，必须重新调用工具重新测算，不得手算\",\n    \"创意包发布前需再过一次合规审查节点，重点复核「抗老」禁用词与 CERT-2026-088 引用完整性\",\n    \"所有对外投放动作均需人类批准\"\n  ]\n}",
+          "reasoning_content": "Also phase budget split numbers: 15000/25000/10000, per channel: 蓄水 xh 843... let's compute: 15000*0.562=8430, 15000*0.437=6555 (sum 14985, rounding). Actually keep simple: use exact shares 28125/50000 = 0.5625 and 21875/50000 = 0.4375.\n\n蓄水期 15000: xh 8437.5, dy 6562.5\n爆发期 25000: xh 14062.5, dy 10937.5\n返场 10000: xh 5625, dy 4375\n\nGood, exact.\n\nNow produce JSON."
+        },
+        "usage": {
+          "prompt_tokens": 3658,
+          "completion_tokens": 3332,
+          "prompt_cache_hit_tokens": 3456,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 6,
+      "role": "creative_director",
+      "tier": "balanced",
+      "request_digest": "137edd31f887ecf1",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "tool_calls",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_00_wifAKyeTMM3d80d9OhRx1957",
+              "type": "function",
+              "function": {
+                "name": "read_artifact",
+                "arguments": "{\"artifact_id\": \"art-52f4448bcf0f\"}"
+              }
+            },
+            {
+              "id": "call_01_b2LvlDBiMDnySjy45Q5h5776",
+              "type": "function",
+              "function": {
+                "name": "read_artifact",
+                "arguments": "{\"artifact_id\": \"art-046cecd42b7c\"}"
+              }
+            }
+          ],
+          "reasoning_content": "Let me read the upstream artifacts to align with the plan.\n\nI should read both artifacts' details. Let me call read_artifact for both in parallel."
+        },
+        "usage": {
+          "prompt_tokens": 2306,
+          "completion_tokens": 118,
+          "prompt_cache_hit_tokens": 256,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 7,
+      "role": "creative_director",
+      "tier": "balanced",
+      "request_digest": "e7edb0e6640d10f8",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "tool_calls",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_00_y4hupWekJF9btB0NvyIy1611",
+              "type": "function",
+              "function": {
+                "name": "read_artifact",
+                "arguments": "{\"artifact_id\": \"art-52f4448bcf0f\", \"section\": \"differentiation_opportunities\", \"offset\": 900, \"limit\": 1500}"
+              }
+            },
+            {
+              "id": "call_01_bIjwKJOSBYu44MbntOC10495",
+              "type": "function",
+              "function": {
+                "name": "read_artifact",
+                "arguments": "{\"artifact_id\": \"art-046cecd42b7c\", \"offset\": 3000, \"limit\": 4400}"
+              }
+            }
+          ],
+          "reasoning_content": "Let me read remaining parts briefly: differentiation_opportunities tail and media_plan rest (maybe creative briefs / compliance notes)."
+        },
+        "usage": {
+          "prompt_tokens": 5249,
+          "completion_tokens": 200,
+          "prompt_cache_hit_tokens": 2304,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 8,
+      "role": "creative_director",
+      "tier": "balanced",
+      "request_digest": "4f5ef43437b35ede",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "stop",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "{\"brand_id\":\"brand_lumi\",\"campaign_theme\":\"双11 成分实测修护季｜敏感肌神经酰胺·28天记录\",\"summary\":\"按媒体方案8:4分工：小红书用困扰词种草+搜索卡位，抖音用测评短视频+直播承接；全素材只引用CERT-2026-088，标注广告与个体差异提示，避开品牌红线词。\",\"creatives\":[{\"channel\":\"xiaohongshu\",\"headline\":\"敏感肌换季泛红28天记录｜神经酰胺修护实测\",\"body\":\"第0/7/14/28天记录泛红与紧绷感变化。28天第三方实测帮助修护肌肤屏障、舒缓泛红（报告编号CERT-2026-088）。成分表如实展示，无香精水感质地。#广告#品牌合作 个体差异仅供参考\",\"cta\":\"评论区回复「修护」，领取实测报告全文\",\"storyboard\":[\"封面：左脸局部+「第0天」标签，标题压字「28天记录」\",\"第0/7天对比图，标注当日泛红与紧绷感自评\",\"第14天：成分表与质地挤出特写，露出报告编号CERT-2026-088\",\"第28天：汇总页，标注实测结论与「个体差异仅供参考」\"],\"used_claims\":[\"28天第三方实测帮助修护肌肤屏障、舒缓泛红\"],\"evidence_refs\":[\"CERT-2026-088\"]},{\"channel\":\"xiaohongshu\",\"headline\":\"神经酰胺精华的成分逻辑，敏感肌拆给你看\",\"body\":\"先讲清神经酰胺与胆固醇、脂肪酸的配比逻辑，再附28天第三方实测结论（CERT-2026-088）。无香精配方、¥299双11预售同款。#广告#品牌合作 个体差异仅供参考\",\"cta\":\"双11预售锁定同款，搜索「露米神经酰胺精华」\",\"storyboard\":[\"封面：成分长图分三栏，标题「屏障修护成分拆解」\",\"中段：配方表局部放大，标出神经酰胺与协同成分\",\"收口：引用CERT-2026-088实测结论卡片，附双11价格信息\"],\"used_claims\":[\"28天第三方实测帮助修护肌肤屏障、舒缓泛红\"],\"evidence_refs\":[\"CERT-2026-088\"]},{\"channel\":\"douyin\",\"headline\":\"敏感肌28天上脸记录：泛红舒缓实测\",\"body\":\"开场换季泛红、上妆卡粉；中段展示成分表与质地；结尾引用28天第三方实测帮助修护肌肤屏障、舒缓泛红（CERT-2026-088）。#广告 个体差异仅供参考\",\"cta\":\"点左下角小黄车，双11预售专享\",\"storyboard\":[\"0-3秒：素颜局部特写，口播「换季一热就泛红」\",\"4-12秒：手背推开质地，展示无香精成分表\",\"13-25秒：第0/14/28天记录拼屏，字幕打CERT-2026-088\",\"26-30秒：瓶身与小黄车同框，打出「个体差异仅供参考」\"],\"used_claims\":[\"28天第三方实测帮助修护肌肤屏障、舒缓泛红\"],\"evidence_refs\":[\"CERT-2026-088\"]},{\"channel\":\"douyin\",\"headline\":\"成分科普直播：神经酰胺屏障修护怎么选\",\"body\":\"主播用通俗中文讲清神经酰胺与屏障的关系，现场展示质地与成分表，全程引用28天第三方实测结论（CERT-2026-088），不承诺速效。#广告#品牌合作 个体差异仅供参考\",\"cta\":\"直播间停留满60秒领双11返场礼\",\"storyboard\":[\"开场板：直播间背景板打「成分实测对比墙」\",\"中段：主播现场挤出质地、对比肤感，讲配方逻辑\",\"收口：实测结论卡+报告编号上屏，主播读出免责提示\",\"插播：加购未付款人群召回话术，控制在30秒内\"],\"used_claims\":[\"28天第三方实测帮助修护肌肤屏障、舒缓泛红\"],\"evidence_refs\":[\"CERT-2026-088\"]}]}",
+          "reasoning_content": "I have enough. Now create the creative pack JSON. Two channels minimum; could produce 4 creatives (2 per channel matching media plan). The format requires creatives array with channel/headline/body/cta/storyboard/used_claims/evidence_refs.\n\nBrand forbidden word \"抗老\" — avoid entirely. Use claims only CERT-2026-088. Include 「广告/品牌合作」 and 「个体差异仅供参考」 disclaimers in body. Body ≤120 chars.\n\nNeed \"第一\"? Avoid \"第一个\"... avoid absolute terms. Also avoid \"闭眼冲\", \"秒杀\"...\n\nOutput compact JSON starting with {. Fields: brand_id, campaign_theme, summary ≤100 chars, creatives.\n\nBody must include the disclaimer text, which eats chars. Let's craft.\n\nCreative 1 xiaohongshu: headline \"敏感肌换季泛红28天记录｜神经酰胺修护实测\"\nbody: \"第0/7/14/28天记录泛红与紧绷感变化。28天第三方实测帮助修护肌肤屏障、舒缓泛红（报告编号CERT-2026-088）。成分表如实展示，无香精水感质地。#广告#品牌合作 个体差异仅供参考\" — count roughly: that's about 100 chars? Let's count: \"第0/7/14/28天记录泛红与紧绷感变化。\"(20) + \"28天第三方实测帮助修护肌肤屏障、舒缓泛红（报告编号CERT-2026-088）。\"(~40) + \"成分表如实展示，无香精水感质地。\"(16) + \"#广告#品牌合作 个体差异仅供参考\"(17) = ~93. Good, under 120.\n\ncta: \"评论区回复「修护」领取实测报告全文\" (no 加微信).\n\nstoryboard: 图文笔记镜头 list.\n\nused_claims: [\"28天第三方实测帮助修护肌肤屏障、舒缓泛红\"] ; evidence_refs: [\"CERT-2026-088\"].\n\nCreative 2 xiaohongshu search: headline \"神经酰胺精华怎么选？敏感肌成分拆解\" — avoid \"怎么选\" fine.\nbody: \"从神经酰胺与胆固醇、脂肪酸的配比逻辑讲清屏障修护，再附28天第三方实测结论（CERT-2026-088）。无香精配方，¥299双11预售同款。#广告#品牌合作 个体差异仅供参考\"\n\nCreative 3 douyin: headline \"敏感肌28天上脸记录：泛红舒缓实测\"—avoid \"淡了\" claim maybe fine but use softer. storyboard shots.\nbody ≤120: \"开场：换季泛红、上妆卡粉；中段展示成分表与质地；结尾引用28天第三方实测帮助修护肌肤屏障、舒缓泛红（CERT-2026-088）。#广告 个体差异仅供参考\"\ncta: \"点左下角小黄车，双11预售专享套装\" — avoid 秒杀.\n\nCreative 4 douyin live/千川: headline \"成分科普直播：神经酰胺屏障修护怎么选\" \nbody: \"主播用通俗中文讲清神经酰胺与屏障关系，现场展示质地与成分表，全程引用28天第三方实测结论（CERT-2026-088），不承诺速效。#广告#品牌合作 个体差异仅供参考\"\n\nAlso douyin forbidden: no medical claims.\n\nSummary ≤100 chars: \"契合双11两渠道投放：小红书困扰词种草+搜索卡位，抖音测评短视频+直播承接；全部素材仅引用CERT-2026-088，标注广告与个体差异提示，规避品牌红线词。\" ~ length maybe 85. Count: fine.\n\nCampaign theme: \"双11 成分实测修护季｜敏感肌神经酰胺28天记录\"\n\nOutput JSON compact, no extra text."
+        },
+        "usage": {
+          "prompt_tokens": 7346,
+          "completion_tokens": 1721,
+          "prompt_cache_hit_tokens": 5376,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 9,
+      "role": "ad_compliance_auditor",
+      "tier": "reasoning",
+      "request_digest": "fb115af5cd2ad6b3",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "tool_calls",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "我会先读取创意包，然后运行确定性合规检查。",
+          "tool_calls": [
+            {
+              "id": "call_00_ET_5riBEtMycIteZVY9bqdS2372",
+              "type": "function",
+              "function": {
+                "name": "read_artifact",
+                "arguments": "{\"artifact_id\": \"art-866644e913f5\"}"
+              }
+            },
+            {
+              "id": "call_01_ET_5rRmDjtZjiePfvPyRlL20722",
+              "type": "function",
+              "function": {
+                "name": "ad_query_brand_memory",
+                "arguments": "{\"brand_id\": \"brand_lumi\", \"query\": \"禁用词 功效资质 广告法 历史违规\", \"include_episodic\": true, \"limit\": 10}"
+              }
+            }
+          ]
+        },
+        "usage": {
+          "prompt_tokens": 2213,
+          "completion_tokens": 155,
+          "prompt_cache_hit_tokens": 256,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 10,
+      "role": "ad_compliance_auditor",
+      "tier": "reasoning",
+      "request_digest": "949e3421e18d9aff",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "tool_calls",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_00_pJd9tkWukgLdvgIqvpkZ1253",
+              "type": "function",
+              "function": {
+                "name": "ad_compliance_check",
+                "arguments": "{\"brand_id\": \"brand_lumi\", \"channels\": [\"xiaohongshu\", \"douyin\"], \"content\": {\"brand_id\": \"brand_lumi\", \"campaign_theme\": \"双11 成分实测修护季｜敏感肌神经酰胺·28天记录\", \"summary\": \"按媒体方案8:4分工：小红书用困扰词种草+搜索卡位，抖音用测评短视频+直播承接；全素材只引用CERT-2026-088，标注广告与个体差异提示，避开品牌红线词。\", \"creatives\": [{\"channel\": \"xiaohongshu\", \"headline\": \"敏感肌换季泛红28天记录｜神经酰胺修护实测\", \"body\": \"第0/7/14/28天记录泛红与紧绷感变化。28天第三方实测帮助修护肌肤屏障、舒缓泛红（报告编号CERT-2026-088）。成分表如实展示，无香精水感质地。#广告#品牌合作 个体差异仅供参考\", \"cta\": \"评论区回复「修护」，领取实测报告全文\", \"storyboard\": [\"封面：左脸局部+「第0天」标签，标题压字「28天记录」\", \"第0/7天对比图，标注当日泛红与紧绷感自评\", \"第14天：成分表与质地挤出特写，露出报告编号CERT-2026-088\", \"第28天：汇总页，标注实测结论与「个体差异仅供参考」\"], \"used_claims\": [\"28天第三方实测帮助修护肌肤屏障、舒缓泛红\"], \"evidence_refs\": [\"CERT-2026-088\"]}, {\"channel\": \"xiaohongshu\", \"headline\": \"神经酰胺精华的成分逻辑，敏感肌拆给你看\", \"body\": \"先讲清神经酰胺与胆固醇、脂肪酸的配比逻辑，再附28天第三方实测结论（CERT-2026-088）。无香精配方、¥299双11预售同款。#广告#品牌合作 个体差异仅供参考\", \"cta\": \"双11预售锁定同款，搜索「露米神经酰胺精华」\", \"storyboard\": [\"封面：成分长图分三栏，标题「屏障修护成分拆解」\", \"中段：配方表局部放大，标出神经酰胺与协同成分\", \"收口：引用CERT-2026-088实测结论卡片，附双11价格信息\"], \"used_claims\": [\"28天第三方实测帮助修护肌肤屏障、舒缓泛红\"], \"evidence_refs\": [\"CERT-2026-088\"]}, {\"channel\": \"douyin\", \"headline\": \"敏感肌28天上脸记录：泛红舒缓实测\", \"body\": \"开场换季泛红、上妆卡粉；中段展示成分表与质地；结尾引用28天第三方实测帮助修护肌肤屏障、舒缓泛红（CERT-2026-088）。#广告 个体差异仅供参考\", \"cta\": \"点左下角小黄车，双11预售专享\", \"storyboard\": [\"0-3秒：素颜局部特写，口播「换季一热就泛红」\", \"4-12秒：手背推开质地，展示无香精成分表\", \"13-25秒：第0/14/28天记录拼屏，字幕打CERT-2026-088\", \"26-30秒：瓶身与小黄车同框，打出「个体差异仅供参考」\"], \"used_claims\": [\"28天第三方实测帮助修护肌肤屏障、舒缓泛红\"], \"evidence_refs\": [\"CERT-2026-088\"]}, {\"channel\": \"douyin\", \"headline\": \"成分科普直播：神经酰胺屏障修护怎么选\", \"body\": \"主播用通俗中文讲清神经酰胺与屏障的关系，现场展示质地与成分表，全程引用28天第三方实测结论（CERT-2026-088），不承诺速效。#广告#品牌合作 个体差异仅供参考\", \"cta\": \"直播间停留满60秒领双11返场礼\", \"storyboard\": [\"开场板：直播间背景板打「成分实测对比墙」\", \"中段：主播现场挤出质地、对比肤感，讲配方逻辑\", \"收口：实测结论卡+报告编号上屏，主播读出免责提示\", \"插播：加购未付款人群召回话术，控制在30秒内\"], \"used_claims\": [\"28天第三方实测帮助修护肌肤屏障、舒缓泛红\"], \"evidence_refs\": [\"CERT-2026-088\"]}]}}"
+              }
+            }
+          ],
+          "reasoning_content": "Now run ad_compliance_check with full content object.\n\nNote: potential issues — \"实测\" claims fine if backed by CERT. \"小黄车\" fine. \"成分实测对比墙\" maybe implies comparing competitors? \"对比\" could be comparative advertising without evidence. Also \"第0/7/14/28天记录\" before/after comparison images — 化妆品广告不得使用对比图/前后对比? Actually 广告法 doesn't ban but 《化妆品监督管理条例》第二十二条: 化妆品广告不得明示或者暗示产品具有医疗作用，不得含有虚假或者引人误解的内容。Before/after photos with individual self-assessment claims could be misleading. Let's rely on tool.\n\nLet me call the tool."
+        },
+        "usage": {
+          "prompt_tokens": 3528,
+          "completion_tokens": 1189,
+          "prompt_cache_hit_tokens": 2304,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 11,
+      "role": "ad_compliance_auditor",
+      "tier": "reasoning",
+      "request_digest": "6fc9f2be94a2269f",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "stop",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "{\"verdict\":\"PASS\",\"score\":94,\"summary\":\"确定性扫描28片段零违规，四组素材均只引用CERT-2026-088并标注广告与个体差异提示，未触红线词；仅2条轻微优化建议。\",\"checked_channels\":[\"xiaohongshu\",\"douyin\"],\"issues\":[{\"severity\":\"low\",\"location\":\"creatives[0].storyboard 第2帧（第0/7天对比图）\",\"rule\":\"广告法第4/28条 引人误解\",\"matched_text\":\"第0/7天对比图，标注当日泛红与紧绷感自评\",\"detail\":\"素颜前后对比易被理解功效对比，自评与第三方实测易混淆\",\"suggestion\":\"画面加「个人使用记录，非功效对比」字样并留同光线说明\"},{\"severity\":\"low\",\"location\":\"creatives[3].storyboard 第1帧「成分实测对比墙」\",\"rule\":\"广告法第13条 比较广告\",\"matched_text\":\"成分实测对比墙\",\"detail\":\"「对比」若涉竞品需可比性依据，直播口播弹性大\",\"suggestion\":\"明确对比仅限本品配方/肤感，主播禁用竞品指名或贬损\"}]}",
+          "reasoning_content": "Deterministic scan passed. Now judge manually: any high/medium issues? Let's think about real compliance risks:\n\n1. \"第0/7/14/28天对比图\" — before/after comparison images for cosmetics. 《化妆品监督管理条例》第22条 & 广告法第28条 — implied efficacy claims need evidence; the CERT covers 28天实测帮助修护屏障、舒缓泛红. The claim is supported. But \"自评\" (self-assessment) vs 第三方实测 could be conflated — the storyboard labels \"当日泛红与紧绷感自评\" which is honest. Mild risk: before/after photos may be considered 引人误解 if not labeled equally. Suggestion: 加\"个体试用记录，非功效对比\" low.\n2. \"成分实测对比墙\" — 对比 could imply comparison with competitors; if comparing to other brands' products, 比较广告 needs substantiation. Low/medium? \"对比墙\" could mean comparing before/after or ingredient comparison. I'd flag as low with suggestion to clarify 对比仅限自身配方/肤感, 不涉及竞品。\n3. \"双11预售同款\"、\"小黄车\" — 电商促销; fine. Price ¥299 — 价格宣传需真实, minor.\n4. \"敏感肌\" claim — fine, 化妆品.\n5. \"不承诺速效\" — good.\n6. 直播 \"加购未付款人群召回话术\" — fine.\n7. \"实测\" wording — 第三方实测 backed by report; fine. But report is a 第三方实测; stating \"第三方实测\" is supported.\n8. Douyin 素颜局部特写 with emphasis on \"换季一热就泛红\" — 困扰词, fine; but implying medical condition (敏感肌/泛红 is cosmetic). OK.\n\nSo verdict PASS with low suggestions. Score maybe 92-96.\n\nOutput JSON only.\n\nIssues: at most 2 low. Summary <=80 chars.\n\nNote about xiaohongshu \"评论区回复「修护」，领取实测报告全文\" — 引导评论 might risk 平台对该类引导互动限流 (低). I'll pick two lows: 前后对比图标注 & 对比墙/竞品比较. Maybe include 引导评论? Limit 2.\n\nScore: 94."
+        },
+        "usage": {
+          "prompt_tokens": 4842,
+          "completion_tokens": 754,
+          "prompt_cache_hit_tokens": 4608,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 12,
+      "role": "campaign_publisher",
+      "tier": "fast",
+      "request_digest": "4549066766f4f7a1",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "tool_calls",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "我先读取共享黑板中的合规结论、创意包与媒体方案，确认一致后再推送。",
+          "tool_calls": [
+            {
+              "id": "call_00_EnzZbxX5t3NheLymBXvF4658",
+              "type": "function",
+              "function": {
+                "name": "read_artifact",
+                "arguments": "{\"artifact_id\": \"art-b069f33d4f1a\", \"section\": \"verdict\"}"
+              }
+            },
+            {
+              "id": "call_01_6MRrI0722TgHaU9mBgEr6055",
+              "type": "function",
+              "function": {
+                "name": "read_artifact",
+                "arguments": "{\"artifact_id\": \"art-046cecd42b7c\"}"
+              }
+            },
+            {
+              "id": "call_02_1TRpYt1scsL3VOkIJ6sO4803",
+              "type": "function",
+              "function": {
+                "name": "read_artifact",
+                "arguments": "{\"artifact_id\": \"art-866644e913f5\", \"section\": \"summary\"}"
+              }
+            }
+          ],
+          "reasoning_content": "Let me read the artifacts to confirm details before publishing."
+        },
+        "usage": {
+          "prompt_tokens": 2098,
+          "completion_tokens": 186,
+          "prompt_cache_hit_tokens": 1536,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 13,
+      "role": "campaign_publisher",
+      "tier": "fast",
+      "request_digest": "9e4fb22975150140",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "tool_calls",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "合规 verdict=PASS、预算与渠道与媒体方案一致、创意包摘要已确认，人工审批已批准。现在推送投放计划。",
+          "tool_calls": [
+            {
+              "id": "call_00_dvbBeB8Nv5RMQnDXz7wK7357",
+              "type": "function",
+              "function": {
+                "name": "ad_publish_campaign",
+                "arguments": "{\"campaign_name\": \"露米敏感肌神经酰胺修护精华 · 双11 全案投放\", \"brand_id\": \"brand_lumi\", \"channels\": [\"xiaohongshu\", \"douyin\"], \"total_budget_cny\": 50000, \"creative_summary\": \"art-866644e913f5 | 创意包：小红书（56.2%预算）困扰词种草+搜索卡位，抖音（43.7%）测评短视频+直播承接；全素材仅引用功效资质 CERT-2026-088「28天第三方实测帮助修护肌肤屏障、舒缓泛红」，统一标注广告标识与个体差异提示，规避品牌红线词「抗老」；合规审校 art-b069f33d4f1a verdict=PASS（28片段零违规）。\", \"compliance_verdict\": \"PASS\"}"
+              }
+            }
+          ],
+          "reasoning_content": "All confirmed: verdict PASS, budget 50000, channels xiaohongshu/douyin, creative pack summary. Human approval already granted (per task note: 已批准). Now call ad_publish_campaign.\n\nShould I call request_human_approval? The task says 人工审批已批准 — and the tool has deterministic approval gate. The instruction says the tool is protected by engine approval gate; the approval was already granted. So just call ad_publish_campaign.\n\nLet me construct creative_summary referencing art-866644e913f5 and CERT-2026-088.\n\nAlso should I check compliance issues/suggestions? score maybe. Fine. Let's publish."
+        },
+        "usage": {
+          "prompt_tokens": 3752,
+          "completion_tokens": 443,
+          "prompt_cache_hit_tokens": 2176,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 14,
+      "role": "campaign_publisher",
+      "tier": "fast",
+      "request_digest": "61d69534d583df1c",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "tool_calls",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "人工审批已通过，参数与核准投放方案一致，现按规定参数推送。",
+          "tool_calls": [
+            {
+              "id": "call_00_PfnicdV1pzPWXh90LnPJ9882",
+              "type": "function",
+              "function": {
+                "name": "ad_publish_campaign",
+                "arguments": "{\"brand_id\": \"brand_lumi\", \"campaign_name\": \"露米敏感肌神经酰胺修护精华 · 双11 全案投放\", \"channels\": [\"xiaohongshu\", \"douyin\"], \"compliance_verdict\": \"PASS\", \"creative_summary\": \"art-866644e913f5 | 创意包：小红书（56.2%预算）困扰词种草+搜索卡位，抖音（43.7%）测评短视频+直播承接；全素材仅引用功效资质 CERT-2026-088「28天第三方实测帮助修护肌肤屏障、舒缓泛红」，统一标注广告标识与个体差异提示，规避品牌红线词「抗老」；合规审校 art-b069f33d4f1a verdict=PASS（28片段零违规）。\", \"total_budget_cny\": 50000.0}"
+              }
+            }
+          ],
+          "reasoning_content": "Human approved. Now call ad_publish_campaign with exact params as approved."
+        },
+        "usage": {
+          "prompt_tokens": 4030,
+          "completion_tokens": 306,
+          "prompt_cache_hit_tokens": 1536,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "index": 15,
+      "role": "campaign_publisher",
+      "tier": "fast",
+      "request_digest": "77d4f66c0b7b954e",
+      "response": {
+        "provider": "deepseek",
+        "protocol": "openai",
+        "model": "deepseek-flash",
+        "finish_reason": "stop",
+        "fallback_used": false,
+        "message": {
+          "role": "assistant",
+          "content": "投放回执（投放已推送至沙箱环境）\n\n```json\n{\n  \"campaign_id\": \"cmp-4e3c89c80a\",\n  \"campaign_name\": \"露米敏感肌神经酰胺修护精华 · 双11 全案投放\",\n  \"brand_id\": \"brand_lumi\",\n  \"status\": \"PUBLISHED_SANDBOX\",\n  \"sandbox_mode\": true,\n  \"endpoint\": \"sandbox://ad-studio/campaigns\",\n  \"published_at\": \"2026-12-12 03:13:55.059\",\n  \"channels\": [\"xiaohongshu\", \"douyin\"],\n  \"total_budget_cny\": 50000.0,\n  \"compliance_verdict\": \"PASS\",\n  \"creative_artifact\": \"art-866644e913f5\",\n  \"compliance_artifact\": \"art-b069f33d4f1a\",\n  \"media_plan_artifact\": \"art-046cecd42b7c\"\n}\n```\n\n交付摘要\n\n1. 执行前置校验：合规审校 art-b069f33d4f1a 结论 = PASS（28 片段零违规，仅 2 条轻微优化建议）；创意包 art-866644e913f5 与媒体方案 art-046cecd42b7c 均已确认存在且参数一致（brand_lumi、¥50000、客单价 ¥299、渠道 xiaohongshu + douyin）。\n2. 预算分配：总预算 ¥50,000，沿用确定性测算结果。小红书 ¥28,125（56.2%），含曝光约 43.3 万、点击 12,115、转化 388、CPA ¥72.49、ROAS 4.12；抖音 ¥21,875（43.7%），含曝光约 45.6 万、点击 10,026、转化 261、CPA ¥83.81、ROAS 3.57；合计预估转化 649、混合 CPA ¥77.04、混合 ROAS 3.88（GMV 参考约 ¥194,051）。\n3. 节奏建议：蓄水种草期 10/20–10/31 约 ¥15,000（30%）；预热爆发期 11/01–11/11 约 ¥25,000（50%）；剩余为收尾/长尾承接，实际可在投放中按素材效果动态调优。\n4. 合规执行口径：全素材只引用 CERT-2026-088「28天第三方实测帮助修护肌肤屏障、舒缓泛红」，统一标注广告标识与个体差异提示，未使用品牌红线词「抗老」；定向排除词中已加入含“抗老”表达与医疗类意图词。\n5. 审批链路：对外发布动作已先经 request_human_approval，人类批准意见为「评测自动签批通过，请严格按合规方案执行」，本次调用参数与该批准完全一致。\n6. 注意事项：当前回执 status=PUBLISHED_SANDBOX、sandbox_mode=true，即仅推送至沙箱端点，未真正向外部媒体账户出价或消耗预算。若需正式上线，需在批准后把端点切换为生产投放系统并重新走一次审批。",
+          "reasoning_content": "Provide final receipt and delivery summary in plain text/JSON."
+        },
+        "usage": {
+          "prompt_tokens": 4623,
+          "completion_tokens": 721,
+          "prompt_cache_hit_tokens": 4224,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    }
+  ],
+  "tool_interactions": [
+    {
+      "index": 0,
+      "tool_name": "deepseek_web_search",
+      "args": {
+        "query": "敏感肌 神经酰胺 修护精华 竞品 小红书 种草 国货",
+        "count": 8,
+        "need_content": false,
+        "ori_question": null,
+        "localization": null
+      },
+      "output": "搜索词：敏感肌 神经酰胺 修护精华 竞品 小红书 种草 国货（共返回 8 条结果）\n\n[1] 都一般…（实话版盘点混油敏皮用过的精华们 (score=1.1505732536315918, date=2025-05-13T16:00:00+00:00)\nURL: https://www.xiaohongshu.com/discovery/item/6824b4ae000000002001c2a2#1\n摘要: 放大镜R]个人肤质：工作前混油轻微长痘 工作后玫瑰痤疮稳定后脸颊敏感整体混油 所有精华的价格区间100-600 供预算相同的姐妹参考 这一篇先说敏感肌可用的精华 ❗️排名分先后：薇诺娜舒缓精华>可复美胶原棒>至本特安肌底液>珀莱雅源力=丸美小金针>tunemaker神经酰胺 🗣️肤感：薇诺娜>珀莱雅>至本>可复美=丸美=tunemaker 分组大概讲一下个人觉得的优缺点： ✅薇诺娜&可复美 两个都是回购过50ml和100支装 玫瑰痤疮那会就是这两个可以用切效果好、不刺激，能把玫瑰皮的灼热感缓解 ❌但薇诺娜需要超大用量 皮肤最烂的时候一张脸要用5泵 是用的最快的精华 每次活动力度也小性价比着实不高 ❌可复美对于现在皮肤稳定的我来说 作用不是特别大了 而且感觉越用越干 用完必须擦面霜 不然脸特别干绷 健康皮就完全没必要买这个噢用起来会觉得没效果 至本&珀莱雅源力：两个都属于敏感肌用起来无功无过的 存在感比较低 我会更推荐至本 因为性价比相当高！！预算不多的轻微敏敏就买这个好了 not bad 源力…跟风买的 香味真的是廉价啊 其余三个都没有味道 唯独你有香味 敏感肌其实会对香精味有一些莫名排斥吧…（也可能只有我 用起来没啥效果偶尔还会让我的脸颊两侧有点子红 丸美小金针：给我妈买的 我用了几支 肤感和可复美很像 用的时候滋润 结果嗖的一下就干了 干到感觉自己涂了清洁泥膜忘了洗 做表情都会拉扯的感觉（同理可复美 一个冷门：tunemaker 神经酰胺精华水 但是擦了和没擦没区别 一点感觉都没有 有时候擦了还要回忆自己是不是真的擦了… 效果也没看到 只能说没有加重我的敏感 且核废水事件就别买了 （我是之前买的 也不便宜 其余几个精华放到下一篇讲 先说结论：也不咋推荐哈哈哈🤣 敏感肌bb有好用的精华也可以推给我！！！我想用点新玩意！！ #敏感肌 #敏感肌修护 #精华 #618精华 #种草 #拔草 #精华推荐 #混油皮也能用的护肤品 #平价精华 |...IMG: 交易成功 还行无功无过 确实便宜 【狂欢价】至本特安修护肌底液 1 *81.05 50ml ￥412 7天无理由退换 X7 107 交易成功 没用味道不好闻 天猫毕生之研旗舰店> 没用完就变色了 【划算价】毕生之研五环精华改 ￥87.4 15g ￥139 7天无理由退换 X2 交易成功 没太大感觉用完脸有点紧绷 天猫丸美旗舰店> 不知道是不是 抗皱”起效果了 丸美小金针次抛精华液重组胶原 ￥766 60支 ￥1016 过敏包退破损包退7天无理由退换 X1 交易成功 严重怀疑是它把我整敏感了 早c晚a受害者 【狂欢价】Eucerin/优色林3A?265.03 （30ml)*1+(Eucerin/优色林3A小V￥335 15天价保 x1\n\n[2] 敏脂皮可用精华之修护保湿篇（持续更新ing (score=1.142919421195984, date=2026-03-03T16:00:00+00:00)\nURL: https://www.xiaohongshu.com/discovery/item/69a7ad0500000000230396ad#1\n摘要: IMG: ↑ 脂皮友好核心成分（优先选）  泛醇（维生素B5）：强效保湿+修护屏障， 温和不闷，脂皮维稳首选。 神经酰胺/胆固醇/脂肪酸：模拟皮脂膜，填 补屏障缺口，不致痘  角鲨烷/霍霍巴油：亲肤、低致痘，安全锁 水。 依克多因/βB-葡聚糖：抗  强韧屏障、调 节微生态。 积雪草苷/马齿苋：舒缓泛红、抗 促愈 合。 2 透明质酸/聚谷氨酸：清爽补水、不黏腻。 益生元/益生菌：平衡皮肤菌群，抑制马拉 色菌。 脂皮使用与选购要点 1.避开雷区：禁用玫瑰果油、橄榄油、椰子 油、月桂酸/棕榈酸等易致马拉色菌增殖的 成分；避开高浓度香精、酒精、矿物油、致 痘封闭性油脂。 2.使用原则：先精简护肤，洁面后直接用精 华，再搭轻薄乳液/面霜锁水；爆发期选抗 炎修护款，稳定期选屏障修护+保湿款。 3. 肤感优先：选水感、凝露、轻薄乳液质地 避免厚重油膏，减少闷痘风险。 IMG: 脂皮可用修护保湿精华 泛醇（B5）修护类（维稳+基础保湿）  理肤泉B5修复精华（清爽版）：...IMG: 屏障脂质修护类（补脂+锁水） ?  丝塔芙舒缓修护精华：神经酰胺NP+泛醇 （B5）+积雪草叶提取物，完全水相配方，不 喂马拉色菌，不闷痘、不加重出油，油皮/ 混油/脂皮夏天也能用。 珂润润浸保湿精华液：神经酰胺功能物质+ 蓝按叶提取物，温和修护、长效锁水，无香 精无酒精，干/油脂皮都适配。...IMG:...珀莱雅源力精华：依克多因+泛醇+积雪草 +神经酰胺，强韧屏障、舒缓泛红、保湿维 稳，水感质地，不黏腻。 依泉舒缓修复保湿精华 4.09分★★★★158条评论 URIACE 安全4.7 参考价￥398/30ml +对比 珀莱雅肌源修护精华液 3.87分 ★★★★15条评论 安全4.6 +对比 IMG: 次抛/便携修护类（急救/出差） 可复美胶原棒：重组胶原蛋白+依克多因+ 积雪草+5D玻尿酸，修护屏障、快速补 水、舒缓泛红，水感清爽，次抛干净卫生，  润百颜屏障调理次抛：神经酰胺+泛醇+透 明质酸+依克多因，修护屏障、保湿维稳 温和不刺激，适合脂皮日常/急救。 BIOHYALUX 润百颜屏障调理次抛精华液 百# 3.88分 ★★★★★56条评论 安全4.4 参考价￥379/45ml +对比 可复美重组胶原蛋白肌御修护次抛精华液 可装美 4.65分★会 2147条评论 NSEOLPErINA  安全4.8 参考价￥435/1.5ml*30支 +对比 2个版本 IMG:\n\n[3] 3款巨冷门维稳夯货！平价国货 (score=1.1355708837509155, date=2026-03-25T16:00:00+00:00)\nURL: https://www.xiaohongshu.com/discovery/item/69c367d2000000002202a3ac#1\n摘要: 1️⃣ 上水和肌 平衡理肌精华乳 效果：屏障修护 + 平衡水油 核心成分：神经酰胺、积雪草提取物、B5 使用感：质地轻盈，吸收快，不黏腻，适合敏皮、屏障受损人群。很透气，换季泛红、干燥脱皮立刻缓解 2️⃣ 惜玥 B5保湿修护精华 效果：舒缓退红 + 抗炎修护 核心成分：2%羟基积雪草、10%泛醇 使用感：质地清透水感，吸收快，不搓泥，适合油敏皮、痘痘肌。对泛红、刺痛、痘痘红肿，有舒缓效果，像皮肤灭火器。 3️⃣ 美小简 极简维稳精华液 效果：纯天然配方 + 修护补水 + 维稳强韧 核心成分：8:2水油黄金比、植物角鲨烷、甘油葡糖苷、神经酰胺NP 使用感：全瓶只有11个成分，0香精、0酒精、0致痘成分，说是敏感肌测试通过率100%！油皮当乳液，干皮叠面霜，一瓶适合所有肤质，万能搭子 #护肤好物 #维稳修护 #修护舒缓 #维稳 #极简护肤 #国 | 配图:\n\n[4] 维稳cp｜敏感肌请锁死这一组 - rednote (score=1.0154179334640503, date=2026-07-29T16:00:00+00:00)\nURL: http://www.rednote.com/discovery/item/6a6ad91b00000000090375db#1\n摘要: 维稳cp｜敏感肌请锁死这一组\n（纯自用分享，无广放心使用！！） 丝塔芙舒缓修护精华 洁面后第一步使用，取几滴按压上脸，吸收后再涂面霜 添加神经酰胺、泛醇、积雪草提取物 质地清爽如水，上脸无黏腻负担。 泛醇缓解干燥起皮，神经酰胺修护受损屏障，积雪草安抚泛红。 温和无刺激，不添加多余香精酒精，适合日常长期维稳，换季皮肤不稳定必备打底精华。 薇诺娜舒敏保湿特护霜 精华后续使用，日常薄涂，皮肤难受可局部厚敷急救 核心马齿苋、β-葡聚糖、透明质酸钠 经典舒敏修护乳霜，肤感温润好吸收。 马齿苋快速舒缓干痒、面部潮红，β-葡聚糖提升皮肤耐受力，透明质酸钠长效保湿。 屏障脆弱、容易过敏的肤质闭眼入，急救维稳效果肉眼可见。 #维稳修护 #修复泛红 #修复肌肤屏障 #精简护肤 #修护舒缓\nJul 29\n\n[5] 至本全线测评|品牌专题|它就是国货天花板！ - 这个虽然叫精华露，但是它的质地好像蛮对不起这个名字哈哈哈哈，完全就是偏清爽的乳液，根本不算露，相对于特安的肌底液如水一般，舒颜虽然官方说适合轻微敏感，但是质地从舒颜肌底液到精华露都比特安更适合干皮和秋冬季节 (score=0.99253511428833, date=2025-08-04T16:00:00+00:00)\nURL: http://mp.weixin.qq.com/s?__biz=MzU5MzM1Nzg0OA==&mid=2247510371&idx=1&sn=d7814caef894cfa5174751a8ba3b9ffe#2\n摘要: 这个虽然叫精华露，但是它的质地好像蛮对不起这个名字哈哈哈哈，完全就是偏清爽的乳液，根本不算露，相对于特安的肌底液如水一般，舒颜虽然官方说适合轻微敏感，但是质地从舒颜肌底液到精华露都比特安更适合干皮和秋冬季节\n成分里面基本的修复屏障加了3种神经酰胺，植物鞘氨醇和胆甾醇，强化秋冬干燥缺水脆弱的屏障，并且配合4%+浓度较高的泛醇，舒缓保湿效果极佳，还有菊粉、葡聚糖寡糖和酵母菌溶胞物提取物等平衡皮肤表面菌群，让皮肤维持健康的屏障状态\n更何况它还加了2%的依克多因，就是辣个很贵的原料，修护抗炎，以及其他保湿舒缓抗炎的成分，比如积雪草提取物，苦瓜提取物，紫苏籽提取物等\n它比想象中更惊喜，因为它是在做好保湿舒缓的基础上，更偏向于修复屏障，增强屏障，而且在我的使用下来也确确实实做到了\n我真的不知道是不是我skii面霜不耐受（而且我挖了很大的一坨）第二天就脸过敏的一塌糊涂，就像糊了的锅底，全是锅巴一样，脸又红又肿，干燥紧绷，脸暗沉黑得不像个人\n然后还好我有双十二囤的至本，就拆来用了，用！大胆使劲的用，白天只用这瓶，晚上一起叠加，三天就脸没有不舒服了，有感觉脸上形成了一层皮脂膜一样，然后我实在是不能忍受暗沉了，就用了至本的vc，五天后不干不痒不红，好了80%\n它一泵其实量不少，四泵就蛮多了，而且不停的叠加也不会搓泥，肤感非常的轻薄舒适又不失保湿感，非常适合过敏急救，敏感皮日常，秋冬干燥，需要增强皮肤屏障，猛药前打底等使用\n我在好了之后依旧在使用，然后我又恢复了白里透红的状况，连之前迟迟不下去也不发出来的红肿，也退下去了\n这个和特安肌底液我觉得值得所有肤质无限回购的产品，找不到性价比这么高，才百来块，各方面都这么优秀的产品了\n来源于2020年12月空瓶记录\n**▷至本多元优效乳液（100ml）▶123+rmb**\n**▷至本特安系列修复乳液（50ml）▶65+rmb**\n如果是敏皮尤其是比较严重的，无脑冲至本特安系列，特安系列就算是乳液的配方都能和其他很多国产品牌的修复面霜pk了\n更何况它的肤感也做的很好，保湿又不油腻，特别好推开又没有存在感，能比较牢固的树一个屏障，我之前有次手边没有修复产品特别是封闭性强的面霜，最后发现还有个没用完的至本，立刻厚涂了，睡一觉脸就没有那么疼和不舒服了\n作为至本特安系列的新品，是特安肌底液的升级版，而且包装也设计成了10ml单只安瓶状的包装，只需要捏后面橡胶就能滴出来，又保存活性，又方便控制用量\n还有乳酸杆菌，泛醇，卵磷脂等等多通路辅助舒缓抗炎，以及多种植物提取物，丹皮酚等辅助抗氧化，成分真的很棒\n尤其是无香精，无酒精，无Paraben类防腐剂，无致痘成分，真的无敌放心的使用\n油敏皮要用可以控制一点用量，用了这个之后稍微晾一晾再用后续的，毕竟我脱皮的时候因为一次用10+滴管，才觉得有点过于滋润了（因为水剂就控制不住的多用）结果就是导致我我三天用掉了一只哈哈哈哈哈，但是脸好了不少，所以我第二只就没这样用了\n\n[6] K锅锅年过三旬改头换面 (score=0.9366426467895508, date=2025-07-22T16:00:00+00:00)\nURL: https://m.weibo.cn/status/5191512703107707#1\n摘要: ### K锅锅年过三旬改头换面\n#### 2025-7-23 来自 Xiaomi 13 Ultra\n国货良心今年要看三生花来守卫了？\n但凡知道百雀羚的，我都要安利一下三生花，一家人嘛。\n这支舒缓修护精华已经不能用“仙品”来评价了，它的下料的疯狂程度，是超越仙品的那种极致性价比，有点疯魔的癫感，难道以后我要单独开辟一种“魔品”评价？\n肤感毋庸置疑地清爽舒适，水分充盈饱满，不油不闷吸收感出色，香味低调好闻，后续搭配完全不挑搭子，就跟唱歌的都爱找王赫野搭档一样，他跟谁搭，谁都舒服\n极高比例的二裂酵母发酵产物溶胞物，看清楚了是溶胞物而不是那种不值钱的滤液（和EL的闪修精华露有本质区别，到底是谁不值钱我不说），搭配角鲨烷和泛醇，敏肌和各种干敏混合肌都会一眼爱上，光损伤修护以及日常保湿稳定屏障非常靠谱。\n但是如果发现它还另外带上了白池花籽油与红没药醇以及甘草酸二钾，事情就开始变得有趣起来了。一边是高抗氧化性的长链脂肪酸，一边是主打即刻镇定舒缓短平快的“天后二人组”，整瓶精华的含金量已经追平了ANR和小黑瓶。\n再看一下来自马齿苋、积雪草🌿和苦参根各种植萃登场，连小核菌胶这种极温和生物糖促渗剂都用上了，还有β葡聚糖以及聚谷氨酸纳，好面熟啊？（薇诺娜的舒敏精华已经开始跳脚了，call me by your name？）\n以三层神经酰胺和甾醇以及植物鞘氨醇（仿生皮脂膜）结束，仿佛华丽的交响乐篇章以金色的大提琴优雅收尾。\n### 忘记说了，三十几块一瓶的疯魔价格，杀伤力令人颤抖。\nK锅锅年过三旬改头换面:说错了，是三十几块两瓶\n2025-7-23 来自湖北\n### 我按图索骥，一瓶30毫升居然只要17.9，两瓶才30多块，这也太便宜惹\nK锅锅年过三旬改头换面:小红书那边我也发了，最新战报是29块两瓶还送面膜两片\n2025-7-23 来自福建\n### 绿色的也很好用也很便宜，用了两瓶了\n### 锅锅，那个屏障受伤脱皮泛红的用这个适合吗？用科瑞肤的毛孔精华翻车了\nK锅锅年过三旬改头换面:脱皮肯定不行的，你只有等恢复了再说，然后脱皮泛红一定要做好遮盖防晒，多用点喷雾给皮肤降温\n抑郁患者在线回复@K锅锅年过三旬改头换面:好嘟，不过也买了两瓶放着先，pdd不知道哪里来的优惠券，我两瓶实付3r不买白不买是吧\n2025-7-23 来自广东\n玻璃瓶质感就不止这个数好吗\n\n[7] 合集测评 看看这些像“过度包装”的次抛是否值得买？！2.0 (score=0.9195314645767212, date=2026-07-27T16:00:00+00:00)\nURL: http://mp.weixin.qq.com/s?__biz=MzU5MzM1Nzg0OA==&mid=2247511671&idx=1&sn=7c46f6aba12b0dd374a3ac32afd66adf#1\n摘要: # 合集测评 | 看看这些像“过度包装”的次抛是否值得买？！\n依旧是主要从价格（所有价格都是单只！）、使用感、成分、效果、残留量这几个方面进行对比（无广！！！开号到现在没有任何广！\n▷安敏优青蒿闪修棒次抛精华液（1.5x5ml）▶40+rmb\n价格：网上根本看不到真实的使用感，说自己原料贵，单价比可复美胶原蛋白还贵一只，配方思路和玉泽差不多，说自己没有营销小众，反而大量的软广和反馈（我就是在某成分党博主视频里种草的🙄）\n成分：真正舒缓成分是马齿苋提取物（玉泽，薇诺娜都有使用），核心成分是专利青油，说是有加蓝铜胜肽，所以不能和其他酸类，美白成分，甚至甘草酸二甲积雪草肌肽都不能同时使用\n使用感：它一共有两个系列，一个是乳白色包装一个是绿色的透明质地，幸好只是为了试试没有买白色的，不然大浪费，绿色透明质地的还是偏清爽的，和大部分次抛肤感差不多\n效果：当时本来就换季有点皮肤不稳定所以想买来试试，毕竟是专门给敏皮设计的，结果我敏感加剧大爆发，好多小红点，皮肤粗糙，大面积泛红，爆皮，薇诺娜311都压不下去，搞得我重新买润百颜次抛+厚涂雅漾才控制住的……😅很久没有这么严重的过敏了，我不知道是哪个成分\n残留量：管子有点偏硬，有少量残留\n▷玉泽皮肤屏障修护专研次抛精华液（1.5mlx5）▶16rmb\n价格：适合有活动的时候薅一整盒30只/80+会更划算一些\n成分：它和安敏优思路类似但它的黄花蒿添加量只是微量，更多是醇类，积雪草，红没药醇，甜菜碱，油橄榄提取物这种舒缓修复成分\n使用感：稍微有点滋润的质地，延展性很强，一只可以从脸涂到脖子，但是不会太油润影响后续产品的使用，叠加其他产品不会搓泥\n效果：完全没有任何敏感的情况，退红和舒缓效果有一些，适合日常长期使用，不适合急救猛药翻车\n残留量：管子比较硬，因为不是透明包装，猜测残留量不少\n综合评价：喜欢玉泽的可以薅一薅\n▷薇诺娜屏障修复次抛精华液311（1.5mlx3）▶6+rmb\n价格：建议去秒杀频道薅3只3只最划算，正装完全不划算\n成分：因为我的脸对薇诺娜的特护霜反应很好，一直很喜欢，只不过它涨价了就换成平替皮宝了，次抛性价比拉满所以买了好多7.8单，核心成分是神经酰胺EOP，植物胆甾醇，青刺果发酵油3:1:1，所以是311次抛\n使用感：偏乳液的使用感，保湿感比较强，敏皮时期用安全感比较高\n效果：日常维稳+轻微敏感时期急救均可\n残留量：壳子比较硬，残留较多\n综合评价：2r+一只，非常值得薅，只要你收快递方便hhh\n使用感：偏润的水感精华，保湿感比较强，适合叠在面膜前增加面膜保湿感，我出门旅游比较喜欢带它，保湿又稳妥\n价格：这个价格需要比较仔细凑，平常大概是6.70一盒，还是比较划算的\n成分：\n使用感：醇类打底，海藻糖，大米发酵物，透明质酸，β葡聚糖，尿囊素保湿和舒缓，抗衰主要是多种复合肽\n\n[8] 2026神經醯胺保養品推薦！29款神經醯胺（Ceramide）熱銷精選，功效、用法一次看！ - 神經醯胺保養品「精華液」推薦4：寵愛之名 全能抗皺神經醯胺角鯊精華 (score=0.915028154850006, date=2025-12-14T16:00:00+00:00)\nURL: https://www.beauty321.com/amp/post/66127#2\n摘要: ### 神經醯胺保養品「精華液」推薦4：寵愛之名 全能抗皺神經醯胺角鯊精華\n「神經醯胺+角鯊精華」雙管齊下，對抗因角質層受損、缺水引發的各種肌膚問題，進一步對抗乾紋、肌膚初老狀況。質地是無香的半透明凝露狀，不少網友使用後都表示：「肌膚乾燥不只獲得改善，還變得更加透亮了！」\n寵愛之名 全能抗皺神經醯胺角鯊精華 30ml，NT$1,800\n### 神經醯胺保養品「精華液」推薦5：TUNEMAKERS 渡美超導神經醯胺美容液\n來自日本的 TUNEMAKERS 以「濃縮原液」為核心理念，主打高濃度、單一成分，讓消費者能依據肌膚需求自由調配。這款精華以神經醯胺為主成分，並搭配角鯊烷、美肌益菌、酵母精華，有效強化肌膚屏障，特別適合換季膚況不穩、乾燥粗糙時使用。\nTUNEMAKERS 渡美超導神經醯胺美容液 30ml，NT$1,350\n### 神經醯胺保養品「精華液」推薦6：藝群 植物神經醯胺保濕精華露\n隱藏版好用高CP值神經醯胺精華液，來自醫美起家的保養品牌「藝群」。一瓶500有找，寶雅還經常有買一送一的活動，趁機囤貨超划算！蘊含植物性神經醯胺、玻尿酸、水解彈性蛋白、維他命E成分，質地接近水狀，輕盈不黏膩，用於妝前保濕打底也適合。\n藝群 植物神經醯胺保濕精華露30ml，NT$499\n### 神經醯胺保養品「精華液」推薦7：薇佳 神經醯胺超導穩膚精萃\n蘊含5重神經醯胺，深入肌底修護屏障，從根源改善乾燥缺水問題。添加3%高濃度「保水之王」神經醯胺，搭配角鯊烷、維他命 B5、甘草酸鉀、菸鹼醯胺（B3），層層補水鎖水，強化屏障，同時淡化暗沉，讓肌膚恢復彈潤透亮！\n薇佳 神經醯胺超導穩膚精萃 30ml，NT$899\nDcard、PTT 網友好評，保濕、修護屏障必買清單\n「神經醯胺」原本就是存在於皮膚角質層的脂質成分，能修護皮膚屏障、加強鎖水。\n## 神經醯胺保養品使用順序\n神經醯胺主要作用是修復肌膚屏障、深層補水、鎖住水分，因此在保養程序中通常建議從水狀到乳狀（油狀），最後以乳霜封存，才能發揮最大效果。如果要搭配其他功能性保養品，建議的使用順序如下：\n如果你的肌膚較為敏感脆弱，建議將「神經醯胺精華液」作為精華液的第一步，避免刺激成分長驅直入肌膚，也能讓後續的保養更穩定發揮效果，最後還可使用「神經醯胺乳霜」封存所有保養，為肌膚打造一層「仿天然皮脂膜」的保護層，減少水分流失，讓肌膚維持穩定、強韌、健康！",
+      "ok": true
+    },
+    {
+      "index": 1,
+      "tool_name": "deepseek_web_search",
+      "args": {
+        "query": "2026 双11 美妆 抖音 小红书 敏感肌 屏障修护 投放趋势",
+        "count": 8,
+        "need_content": false,
+        "ori_question": null,
+        "localization": null
+      },
+      "output": "搜索词：2026 双11 美妆 抖音 小红书 敏感肌 屏障修护 投放趋势（共返回 8 条结果）\n\n[1] 半年小红书搜索冲到7.9w+，新品低预算下的3段式打法！ (score=1.267253279685974, date=2026-11-09T16:00:00+00:00)\nURL: https://www.opp2.com/387553.html#1\n摘要: # 半年小红书搜索冲到7.9w+，新品低预算下的3段式打法！\n抖：8月底上架，产品累计销量6000+\n放大不承担试错功能，只复制已经被市场验证过的内容，三层标准化动作：\n①达人放大：KOC跑通脚本→向上复用腰部/头部，圈层渗透\n②付费放大：商业流量助推可放大池内笔记\n③跨渠道放大：小红书沉淀的痛点、场景、脚本二创迁移到抖音。\n这套打法具备通用性：既适合品牌做新品冷启动，以及对恰逢临近双11，对品牌筹备大促爆品同样有很强的借鉴意义。\n下面我们大致将品牌的动作划分为测试-放大-爆量三阶段：测试期筛选有效赛道，放大期规模化复制验证方向，爆量期动态取舍、集中资源收割转化。\n## 一、测试期（5-6月）｜零投放跑出方向\n整体以自然流为主，且无头腰部达人合作，几乎零放大。\n### 1 测试刷酸搭子、屏障修护，小样本轻量试错\n由尾部KOC和素人产出10+篇笔记，多是美妆护肤垂类的成分干货博主，走知识科普路线，先帮用户建立产品认知。核心测两个方向：\n- 刷酸搭子：用酸后脸脱皮、泛红、灼热刺痛，需要给猛药做防护兜底\n- 屏障修护：敏感薄皮、动不动泛红烂脸，需要一瓶能维稳的修护液\n### 2 场景扩测，多方向里筛出高潜力赛道\n笔记扩容到50+，扩大测试场景池，拓展更多真实用户使用诉求，进一步筛选潜力赛道：\n- 晒后急救→泛红发烫、脱皮刺痛→厚敷封包法\n小结：通过自然流小成本摸底，商业流量占比仅1%，相关词搜索3300+。成功沉淀刷酸搭子、屏障修护、晒后急救等多个高潜力方向，为后续进入可放大池提供有效的内容方向。\n## 二、放大期（7-8月）|对前期有效内容放大，持续测新内容\n### 1 达人+付费放大\n围绕晒后急救/刷酸搭子/屏障修护，向上复用给头腰部达人，逐层渗透护肤圈层。\n② 付费放大\n测试期商业流量仅占1.01%，放大期商业流量占比提升至54.68%，商业流量数值从16.7万增长至1851万，付费正式成为主力流量来源。\n## 三、爆量期（9-10月）：多赛道分层放大，跟随节点动态收缩\n### 1、（达人+付费+渠道）三层放大\n继续承接已经跑通闭环的赛道（刷酸搭子、屏障修护、底妆搭子等），向上复用给头腰部达人，继续扩容达人矩阵。\n③ 跨渠道放大\n正式启动抖音侧放大，把小红书沉淀、验证有效的场景、痛点、成熟脚本二次改编制作短视频，实现双平台同步承接流量。（抖音话题相关内容播放量超1亿）\n迁移复用的核心内容板块：\n- 屏障修护（薄皮、泛红发烫）\n√已经铺的：屏障修护与敏肌维稳、刷酸搭子与兜底、妆前打底与卡粉急救、晒后急救、懒人精简与一瓶顶多瓶、水光肌、TO品牌选购攻略、价格与渠道话题\n- 肤质适配对照类（解决“我能不能用”）针对油皮闷痘、玫瑰皮、角质薄、干皮、孕期这类高频疑问，做肤质对照表、分肤质实测，明确适配/避雷边界。\n\n[2] The Growing Popularity Of K-Beauty In China: Lessons For Other Cosmetics Brands (score=1.1294115781784058, date=2026-08-05T16:00:00+00:00)\nURL: https://cosmeticschinaagency.com/the-growing-popularity-of-k-beauty-in-china-lessons-for-other-cosmetics-brands/#respond#1\n摘要: # The Growing Popularity Of K-Beauty In China: Lessons For Other Cosmetics Brands\nIn 2026, that position is stronger than ever, but the rules of the game have changed. Chinese consumers are more selective, platforms have evolved, and K-beauty brands have adapted fast. Other cosmetics brands need to pay close attention to what is working and why.\n focus on healthy skin and natural beauty,\n### Unique Ingredients And Formulations\nK-beauty has gained popularity in the Chinese market through its exceptional use of natural extracts, botanicals, and innovative compounds like snail mucin and fermented yeast. K-beauty brands offer a diverse range of products that address various skin types and concerns without overwhelming the consumer.\nIn 2026, the ingredient conversation has moved further. Chinese consumers now research active ingredients before purchasing. Niacinamide, centella asiatica, and ceramides dominate search queries on Xiaohongshu. Fermented ingredients, long associated with Korean formulations, align well with a broader market interest in microbiome-friendly skincare. Brands that can explain the science behind their formulas, in plain Chinese, through short video content, convert at higher rates. I’ve seen this pattern repeat across multiple client campaigns.\n## How K-Beauty Wins On Chinese Platforms In 2026\n### Douyin: Short Video As The Primary Discovery Channel\nDouyin is now the first place most Chinese consumers discover new beauty products. K-beauty brands understood this early. They invest in Douyin native content, not repurposed TV ads. Short tutorials, ingredient explainers, and before-after skin transformation videos perform consistently. The platform’s algorithm rewards content that holds attention for the full clip. Brands that produce three to five videos per week, using local creators and Mandarin narration, build search volume and purchase intent at the same time. For any brand serious about cosmetics marketing in China, Douyin is no longer optional.\nK-beauty brands also use Douyin’s live commerce format aggressively. Some Korean brands run three to four live sessions per week, with hosts who demonstrate routines in real time. The conversion rates on live commerce outperform standard display ads by a wide margin. I’ve tracked this across categories. Beauty live commerce on Douyin is one of the highest-ROI channels available in 2026.\n### Xiaohongshu: Where Trust Is Built\nXiaohongshu (Little Red Book) functions as China’s primary beauty review platform. Chinese consumers check Xiaohongshu before buying, even after seeing a product on Douyin. K-beauty brands maintain a steady presence with a mix of KOL reviews, brand-owned posts, and user-generated content. The content tone on Xiaohongshu needs to feel personal and honest, not promotional. Polished campaign language does not perform well there.\nIn 2026, AI-driven search on Xiaohongshu has changed discovery patterns. The platform now surfaces content based on skin concern queries, not just brand name searches. Brands that optimize their posts around specific concerns, such as “sensitive skin barrier repair” or “brightening for dull skin”, appear in discovery feeds even without paid amplification. K-beauty brands have adapted quickly to this shift.\nSecond, treat Douyin and Xiaohongshu as primary channels, not support channels. Your brand is discovered there before it is bought anywhere.\nMid-tier KOLs with engaged skincare communities on Xiaohongshu and Douyin often outperform expensive celebrity placements. Consistency over six to twelve months builds more trust than a single large campaign.\nWhat ingredient trends are driving purchases in China in 2026?\nBarrier repair is the dominant skincare concern. Ceramides, centella asiatica, and peptides are the top-performing ingredient categories. Brightening remains important, with niacinamide and vitamin C derivatives leading. Any brand with formulas built around these actives has a strong story to tell in the Chinese market right now.\n\n[3] 护肤行业（面部护肤）· 人群 / 场景 / 情绪 / 卖点周度趋势看板 - 护肤行业（面部护肤）· 人群 / 场景 / 情绪 / 卖点周度趋势看板 (score=1.1047741174697876, date=2026-10-25T16:00:00+00:00)\nURL: https://youcloud.com/report/s/Hmzqorw/#1\n摘要: # 护肤行业（面部护肤）· 人群 / 场景 / 情绪 / 卖点周度趋势看板\n基于近30天（2026-10-26 ~ 11-24）抖音面部护肤（有数品类 ID 1090202）1,311,629 条库级在投素材、...按周追踪 W1–W4 投放结构变化，以类 Trello 四列看板拆解目标人群、使用场景、情绪表达、主打卖点、素材演绎五个维度的「消失 → 弱化中 → 维持 → 加强」动态迁移，\n数据来源 · 有米有数 YouShu（youshu.youcloud.com）· youclaw AI 智能营销分析助手\n## 人群 · 场景 · 情绪 · 卖点 · 演绎 五维四态趋势看板\n目标人群 14% → 5%\n敏感肌修护 / 屏障人群\nW1 密集投放可复美/伊蒂凡等修护叙事，此后被「秋冬滋润/抗皱」吸收；「敏感」一词在存量素材里只剩开头一句。\n14%\n使用场景 9% → 11%\n换季干敏 / 降温冬季护理\n9%\n## W1–W4 周度投放盘面与五维结构换挡实证\nWEEKLY VOLUME & MIX SHIFT\n全量库级在投素材周度走势（W1–W4）\nW110/26–11/01\n420,453 条基准周\nW211/02–11/08\n425,690 条持平（+1.2%）\n391,636 条-8.0%（双11周存量消耗）\n436,532 条9天窗口·快测快汰\n盘面判读：护肤行业呈现「存量高位、增量收缩」格局：30 天池 131 万条里 77.7% 是窗口内新投（高换血、低留存），但日均新投从 W1 的 3.87 万 → W4 的 2.74 万，30 天缩量 -29%。W3（含双11）在投与新投双降为四周最低——大促靠 10 月铺好的存量机制素材反复消耗；\n五维核心条目周度占比表（抽样口径 · ±6pp 内判维持）\n维度条目 | 维度 | W1 | W2 | W3 | W4 | 四态判定 \n敏感肌修护 / 屏障 | 人群 | 14% | 3% | 5% | 5% | 弱化中 \n修护屏障 / 舒缓泛红 | 卖点 | 14% | 5% | 5% | 4% | 弱化中 \n数据口径与边界声明（据实透明）：① 品类口径为有数品类 ID 1090202 面部护肤（不含彩妆；含少量错标噪声如护手霜/锅底清洁泥膜/牙膏，已剔除）；② 周度库级总量为窗口内在投素材总量，同一素材跨周重复计入，只看规模与拐点；③ 结构占比基于 260 条逐条解析样本（W1 按最新投放降序接近自然分布，W2/W3 按质量指数降序偏向强投放品牌，W4 按新投+最新抽样反映当期增量结构）——置信度要求较高的结论看 W1↔W4 对比；\n## 画面演绎演变 · 钩子趋势与声画配合范式\n焦虑痛点 / 人群圈定（35+、熬夜、换季）W1→W4 逐周上行 · 最高\n\n[4] 美妆护肤 · 双11前置全域策略分析报告 - 合规红线（改写话术时必须替换，不得新增功效承诺） (score=1.0636107921600342)\nURL: https://youcloud.com/report/s/BhA2FUv/#s0#2\n摘要: 合规红线（改写话术时必须替换，不得新增功效承诺）\n100%温和→\"配方精简，敏感肌可先局部试用\"；\n### 1.2 用户偏好变化、转化关键词、违规高危词清单\n📌 数据口径样本：2026-09-20~10-08 彩妆护肤（10901/1090202/1090202023）曝光≥15万、有口播视频素材 430 条（护肤160／彩妆150／防晒120）。\n一、近30天偏好变化（结论先行）\n变化方向 | 素材层依据 \n①功效猛药→「温和+屏障+敏肌友好」，刷酸类必须挂\"温和\" | 近半数控油/清洁素材改口\"包裹性水杨酸\"\"温和果酸/乳糖酸\"\"别再用激激水\"（Ma56a3、M72013）；\"修护褪红/维稳/脆皮姐妹可用\"成护肤标配词（Mc8aa1、M896c6） \n②贵妇成分崇拜→平替+成分透明（讲\"料体\"不讲\"身份\"） | \"大牌同款成分\"\"百元价千元妆效\"\"劳斯莱斯平替\"\"大牌零头\"高频；同时晒成分表\"就5个成分／不含香精酒精／不含滑石粉／配方全绿\"（Mb93ef、M3c393） \n二、高转化口播关键词（实测反复出现）\n类型 | 关键词 \n人群锚定 | 敏肌可用／脆皮姐妹／干敏皮／油痘肌／早八人／熟龄30+／带娃妈妈 \n场景痛点 | 换季泛红、洗完紧绷、熬夜蜡黄垮脸、卡粉斑驳、晒后红、眼周显老 \n机制话术 | 早C晚A、以油养肤/以油养眼、先乳后水、湿敷灌肤、精简护肤、妆养合一 \n信任词 | 持证上岗、有特证、检测报告、专利、成分表第一位、源头工厂、拍1发N \n促单词 | 幸好你没买、趁送XX的时候买、一年只买一次、库存不多、先试用不满意退 \n三、违规高危词 → 合规替代（红线表）\n类别 | 高危词（样本中真实出现） | 合规替代 \n医疗化 | 修复受损屏障、深入肌底细胞焕活、一夜改善受损肌、15分钟舒缓72小时强韧、药妆/医用、院线同源、种胶原、祛痘/治痘、抗敏脱敏 | 呵护屏障、维持肌肤稳定、舒缓不适、清洁祛痘类需与备案一致；改说\"泛红时期也可安心用\" \n绝对化 | 最、绝对不可能、第一、100%、零刺激、无任何副作用、顶配 | 更少／更温和（有对比依据时）、\"我自己用下来\" \n无依据宣称 | 纯天然、无添加、不含任何化学成分、敏感肌放心用、孕妇/新生儿可用 | 列具体成分与检测支持；母婴宣称须有对应测试与备案 \n四、特证边界（必须逐条卡）\n五、可直接执行动作（双11前置）\n- 爆量池按 温和款:功效款 ≈ 6:4 排布，刷酸、美白、防晒三类优先补特证与检测报告画面。\n### 1.3 流量渠道分布与大盘效率趋势\n③\"修复肌底、消炎、抗敏、100%无添加、零刺激\"等医疗化与无依据宣称需替换为\"温和、肤感舒适、帮助维持肌肤稳定\"；\n一、生命周期三档\n\n[5] Dermo Cosmetics in China: Why The Cosmeceuticals Market is Growing so Fast? - Marketing China (score=1.0154179334640503, date=2026-03-18T16:00:00+00:00)\nURL: https://marketingtochina.com/cosmeceuticals-in-china-a-fast-growing-market/#1\n摘要: # Dermo Cosmetics in China: Why The Cosmeceuticals Market is Growing so Fast?\nFounder · Updated September 8, 2026\nChinese consumers buy skincare the way they buy medicine: they read the ingredient list, they look for clinical data, they check what a dermatologist said about it. That behaviour built one of the fastest growing skincare segments in the world. But the word most Western brands use to describe it, “cosmeceutical”, is illegal to print in China.\nThe demand is real and it is growing at double digits. The vocabulary you are allowed to use is not the one on your global packaging.\nThe banner came down, the campaign budget stayed spent.\n- 皮肤学级护肤品 (pífū xué jí hùfū pǐn), dermatological-grade skincare. Slightly more premium positioning, used by Winona, Avène, La Roche-Posay.\n- 敏感肌护肤 (mǐngǎn jī hùfū), sensitive skin care. The consumer-facing search term. This is what people actually type.\n## The Chinese Functional Skincare Market in Numbers\nTwo different figures get quoted and they measure two different things. Keep them apart.\nSegment | Earliest reading | Latest reading | CAGR | Source \nDermatological-grade skincare (皮肤学级) | RMB 8.52 bn (2017) | RMB 36.73 bn (2024) | 23.21% | 华经产业研究院 \nFunctional skincare, broad (功能性护肤品) | RMB 7.42 bn (2016) | RMB 48 bn (2024) | ~26% | 智研咨询 \nBarrier-repair sub-segment | n/a | >45% of functional skincare | n/a | 智研咨询 \n### Why demand keeps growing\nThe drivers have not changed much, and they are not going away:\n- Air quality and hard water, both linked in Chinese consumer research to barrier damage\n- Heavy makeup use and over-exfoliation from the acid-toner boom of the late 2010s, which created a generation of self-diagnosed sensitive skin\n### Chinese men buy this category too\nChinese men are ingredient-driven buyers: they research the actives, compare concentrations, then buy one product and repurchase it for years. Lower churn, higher lifetime value, less discount sensitivity.\n### Ingredient proof is the purchase trigger\nChinese buyers put safety and evidence above brand heritage. There has been enough bad news about product safety over the years that people default to scepticism. The government reinforces it by prosecuting false health claims.\nWhat converts, in order: precise data behind the claim, endorsement by a recognised institute or hospital dermatology department,... and a mechanism explained in plain language. Chinese consumers want to know how the formula works, not just that it does. A “成分党” (ingredient-party) buyer will read your INCI list before your slogan.\nA Tmall Global cross-border store open 11 months, RMB 380,000 in cumulative sales, RMB 620,000 spent on Douyin livestream slots and Xiaohongshu KOLs. Negative unit economics on every order.\n- We moved the budget from KOL to KOC search coverage on Xiaohongshu. Around seven in ten monthly users search on the platform, and the 2026 algorithm update added intent recognition that separates informational searches from transactional ones and raises the weight of long-tail queries. So we stopped buying reach and started owning about 40 long-tail queries:\n## How to Market Functional Skincare in China\nChinese consumers research online before they buy anything they will put on damaged skin. They search, they read reviews, they check forums, they ask in group chats. Your job is to be findable and credible at each of those steps. Compliance first, visibility second, conversion third.\n## FAQ\n\n[6] 毛戈平2026秋冬三大核心营销事件 - 火了市场关注 (score=1.011516809463501, date=2026-10-15T16:00:00+00:00)\nURL: https://huoleyun.com/subject/21111254977348935681041#1\n摘要: # 毛戈平2026秋冬三大核心营销事件\n## 事件概述\n毛戈平于2026年秋（10月起）同步推进三大营销事件：MGP妆前粉衣双十一限时大促、黑霜面霜秋冬干敏肌修护方案发布、张庭睿鱼子酱面膜明星场景化种草。三者均依托小红书/抖音等社交平台种草，分别锚定淡颜人群‘原生好气色’、干敏肌‘跳出卡粉循环’、高清镜头‘透亮焕亮’三大核心诉求，共同强化品牌高端功效护肤与底妆协同定位，提升销量、声量与心智占位。\n## 事件简报\n二、黑霜击中秋冬干敏肌痛点\n针对秋冬冷风下紧绷起皮、刺痛干痒泛红以及底妆卡粉斑驳的干皮痛点，毛戈平黑霜以\"干皮+敏感肌本命修护面霜\"定位切入。核心成分高渗透水溶性神经酰胺NP与五重植萃协同，深层补水同时强力修护屏障，改善干燥起皮与泛红敏感。油霜质地润而不腻、不闷痘不糊脸，既是夜间修护面霜也是妆前打底，实现护肤与妆效的双重协同。\n## 事件描述\n2026年秋季，毛戈平围绕三款明星产品展开了一场层次分明的整合营销。...与此同时，针对秋冬干皮、敏感肌的换季焦虑，毛戈平黑霜打出\"高渗透水溶性神经酰胺NP+五重植萃\"的修护牌，睡前薄涂或局部厚敷，次日肌肤巨嫩巨软，更以妆前打底的扒脸力告别卡粉斑驳。...三大事件三线并进，统一服务于毛戈平\"高端功效护肤+底妆协同\"的品牌升级战略。\n## 话题\n话题名称 | 话题内容 | 话题讨论次数 \n干敏肌功效解决方案 | 毛戈平黑霜针对秋冬季节干敏肌肤易卡粉的核心痛点，提供保湿修护+妆容服帖双重功效验证。 | 1 \n## 观点\n### 主导观点\n序号 | 观点内容 | 观点支持数 | 观点友好度 \n1 | 该产品具备强效修护与深层滋养能力，尤其适配干皮及敏感肌的季节性脆弱需求。 | 3 | 95.67 \n### 观点分析\n##### #秋冬干敏肌修护与黑霜口碑#\n## 行业与品牌\n### 品牌表现\n### 归属品牌在事件中的表现\n毛戈平\n毛戈平品牌在2026年秋季围绕妆前粉衣、黑霜与鱼子酱面膜三款产品开展三线并进营销，在社交种草平台获得全正面口碑，用户以\"天菜选手\"\"本命修护面霜\"\"肌肤作弊神器\"等高认可表达自发推荐，品牌\"高端功效护肤+底妆协同\"的升级战略获得有效传播。\n毛戈平公司在双十一节点统筹三大产品线营销：以元气底妆与原生好气色心智推动妆前粉衣限时抢购，借秋冬干敏肌痛点发布黑霜修护叙事，联合男演员张庭睿强化鱼子酱面膜的高端功效认知，多线内容均引发积极用户反馈，品牌声量与美誉度同步提升。\n毛戈平黑霜\n毛戈平黑霜在秋冬换季节点获得干敏肌人群高度认可，凭借高渗透水溶性神经酰胺NP与五重植萃的修护配方，被用户称为\"很难戒断\"\"可以闭眼囤\"的本命修护面霜，兼具夜间修护与妆前打底双重价值，复购囤货意愿信号明显。\n\n[7] 《2026婴童青少年个护报告》发布：分龄护理需求爆发，拆解三大成长阶段的市场全景 (score=0.981289803981781, date=2026-07-23T16:00:00+00:00)\nURL: https://m.adquan.com/detail/2-362141#1\n摘要: ### 《2026婴童青少年个护报告》发布：分龄护理需求爆发，拆解三大成长阶段的市场全景\n一面数据\n2026-07-24 \n在此背景下，婴童青少年个护市场正步入全龄精细化养护的新纪元，从新生儿时期的敏感修护，到儿童期的场景适应，再到青少年时期的痤疮管理，每一个成长阶段都催生出差异化的刚性需求，推动着市场供给向更高效能、更专业细分的方向迭代。\n本文来源于广告门 adquan.com\n基于全网电商销售与社媒讨论数据，一面数据（原Flywheel飞未）发布了《2026婴童青少年个护行业趋势报告》，系统拆解当前市场在生育结构变迁下的格局重塑与消费分层，解析从婴儿、儿童到青少年各阶段的肌肤困境与消费动机，并提炼出关键增长路径，为品牌在精养时代锚定差异化赛道提供具有实操意义的洞察参考。\n### 02 品类发展及需求解析\n婴童青少年个护市场整体表现：电商销售规模超百亿，婴儿个护领跑，儿童个护稳定增长，青少年个护市场发展潜力大，消费重心由大促囤货转向换季、出游等日常场景的精细化护理，换季月份增速已超越大促；社媒上，分阶段精细化护理成为新兴育儿共识。\n婴儿护理（0-3岁）：日常刚需洗护为销量基本盘，精细化症状养护（如红屁屁、湿疹）驱动品类增长；消费者对功效与肤感关注度持续走高，安全纯净与即时修护诉求爆发。\n### 03 行业新品与消费趋势\n速效修复，精准守护：精准对症改善干痒红等肌肤问题，秒级修护、多种养肤成分精准维稳；\n## 01 婴童青少年个护市场整体回顾\n婴童青少年个护市场的社媒语境正在发生深刻的裂变，不同成长阶段的细分需求逐渐浮出水面，从基础防御到场景防护，再到精准调理，推动行业迈入精细化养护的新周期。\n在0至3岁的宝宝个护领域，新手父母倾向于配方干净、保湿到位的极简护理逻辑，针对泛红、干痒等屏障受损问题，市场迫切需要能够提供极致安心感与快速修护能力的解决方案，精简育儿已成为新一代父母的刚性共识。\n电商销售方面，传统认知中的618和双11依然是全年重要的消费旺季，但春秋换季时段已经稳固地形成了次高峰。\n社媒讨论的波峰与电商销售的转化之间呈现出一种有趣的错位与互补。\n## 02 代表品类解读：婴儿护理\n婴幼儿的角质层发育未全，屏障功能薄弱且皮脂分泌少，水分极易流失，对外界刺激的剧烈反应使得湿疹、红屁屁等问题成为家长日常搜索的高频痛点。在社媒平台上，温和无添加与保湿修护是家长们持续关注的核心话题。\n在选择产品时，安全与效果始终排在首位，场景适配与价格因素退居次要位置。\n而且，宝宝屏障修护概念的社媒阅读数实现了百倍级增长，二合一洗护的社媒热度也大幅提升，这说明家长在满足日常清洁滋润的同时，对产品的一体化属性和潜在修护能力提出了更高要求。\n我们对电商评论作了集中分析，从中总结了消费者需求几大话题维度，可以看到，产品功效与肤感体验的关注度持续走高，成为左右家长购买决策的核心要素。\n在功效层面，滋润、保湿与清洁构成了日常刚需，但补水、防干痒、褪红及护臀等细分功能的关注度正在快速攀升。\n同时，换季敏肌修护与速修屏障成为显著的高增长需求，针对红屁屁、湿疹、苹果脸等特殊症状的快速见效与预防，是产品差异化突围的关键。\n\n[8] 美妆行业怎么读抖音指数：成分词、品牌词和人群画像的三层拆法_运营笔记_百业软件 - 美妆行业怎么读抖音指数：成分词、品牌词和人群画像的三层拆法 (score=0.9775413870811462, date=2026-11-28T16:00:00+00:00)\nURL: https://www.biyeyuanma.cn/post/446.html#1\n摘要: # 美妆行业怎么读抖音指数：成分词、品牌词和人群画像的三层拆法\n从成分词到品牌声量\n11 月 27 日，双 11 过去半个多月，我把五个美妆品牌和六个成分词的抖音指数拉了一遍。结果很有意思：五个品牌全线回落，环比跌幅从 -23.1% 到 -33.4%；但成分词不是整齐划一地跌——“重组胶原蛋白”涨了 9.7%，“以油养肤”涨了 14.9%，“敏感肌”几乎没动，只跌了 1.1%。\n这篇文章用 2025 年 11 月到 2026 年 11 月的真实数据，把美妆行业的抖音指数拆成四层：品类、功效、成分、品牌。\n## 一、先看一组“反常识”的数据\n2026 年 10 月 29 日到 11 月 27 日，六个成分词的近 30 日均值、环比、同比，以及指数解读给出的内容、传播、搜索环比，长这样：\n关键词 | 近30日均值 | 环比 | 同比 | 内容指数环比 | 传播指数环比 | 搜索指数环比 \n敏感肌 | 3.8 万 | -1.1% | +0.2% | +3.3% | -12.8% | -1.1% \n这不是说前者更重要，而是说它们的“搜索基数”不一样。\n2026 年的双 11 周期比往年拉得更长，10 月中旬就开始预售，11 月 11 日之后还有一轮返场。大促把用户的搜索行为提前了，也把品牌词的热度提前透支了。所以 11 月下旬的品牌指数回落，不是“没人买化妆品了”，而是“该买的已经买完了”。\n这也是为什么我一直建议：大促后的第一份复盘，不要看品牌词，先看需求词。\n## 二、四层漏斗：品类、功效、成分、品牌\n美妆行业的词，我习惯分成四层。\n层级 | 典型词 | 看什么 | 对应动作 \n品类层 | 护肤、彩妆、洗护、香水 | 大盘冷暖、季节波动 | 定预算总盘，不做具体投放 \n功效层 | 美白、抗老、修护、控油 | 需求方向、增长斜率 | 定产品线方向、内容主题 \n正确的做法是：在同一层里比份额，在不同层之间看传导。\n同期“敏感肌”冲到 6.3 万，也是全年最高。两个词在同一个月份起量，说明春季敏感高发期，用户同时搜“美白”和“修护”。到了 7 月，“烟酰胺”还有 17.2 万，“敏感肌”掉到 3.3 万。夏天用户更关心美白，不太关心屏障。\n四层一起看，才能判断“这波热度是季节、是事件、还是结构性增长”。\n## 三、成分词的四种状态，对应四种动作\n把搜索指数和内容指数放在一起，成分词会落在四个状态里。\n### 状态三：需求稳、供给稳——“敏感肌”\n搜索 340461，环比 -1.1%；...传播 283468，环比 -12.8%。搜索几乎没动，内容小幅增加，传播在退。这是一个“刚需词”，大盘稳定，不会暴涨，也不会突然消失。\n这种状态的动作是“守份额、做复购”。敏感肌人群的决策周期长、复购率高，适合做长期内容和私域，不适合追热点。\n敏感肌全年最稳；\n比如“敏感肌”，3.8 万，同比 +0.2%，稳。",
+      "ok": true
+    }
+  ]
+}

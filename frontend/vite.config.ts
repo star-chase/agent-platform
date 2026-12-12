@@ -28,6 +28,38 @@ export default defineConfig({
         target: "http://127.0.0.1:8000",
         changeOrigin: true,
       },
+      "/domains": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+      },
+      "/playbooks": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+      },
+      "/artifacts": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+      },
+      "/brands": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+      },
+      "/memories": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+      },
+      "/compliance": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+      },
+      "/materials": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+      },
+      "/auth": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+      },
     },
   },
   build: {

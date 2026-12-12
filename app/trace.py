@@ -25,7 +25,7 @@
 from datetime import datetime
 from typing import Any, Iterable
 
-from app.cost import estimate_cache_savings, estimate_cost
+from app.cost import estimate_cache_savings, estimate_cost, workflow_cost
 from app.db import connect
 
 DEFAULT_MODEL = "deepseek-v4-flash"
@@ -101,7 +101,8 @@ def _load_steps(db_path: str, workflow_id: str) -> list[dict[str, Any]]:
             "SELECT s.task_id, s.iteration, s.type, s.tool_name, s.started_at, s.finished_at, "
             "COALESCE(s.input_tokens, 0) AS input_tokens, "
             "COALESCE(s.output_tokens, 0) AS output_tokens, "
-            "COALESCE(s.cached_input_tokens, 0) AS cached_input_tokens "
+            "COALESCE(s.cached_input_tokens, 0) AS cached_input_tokens, "
+            "s.model AS model, s.provider AS provider "
             "FROM steps s JOIN tasks t ON s.task_id = t.id "
             "WHERE t.workflow_id = ? ORDER BY s.started_at ASC",
             (workflow_id,),
@@ -163,11 +164,35 @@ def build_trace(
         input_tokens = sum(step["input_tokens"] for step in node_steps)
         output_tokens = sum(step["output_tokens"] for step in node_steps)
         cached_input_tokens = sum(step["cached_input_tokens"] for step in node_steps)
+        step_buckets: dict[str, list[int]] = {}
+        attempt_models: list[str] = []
+        attempt_providers: list[str] = []
+        task_model = task.get("model") or model
+        for step in node_steps:
+            sm = step.get("model") or task_model
+            sp = step.get("provider") or task.get("provider")
+            if sm and sm not in attempt_models:
+                attempt_models.append(sm)
+            if sp and sp not in attempt_providers:
+                attempt_providers.append(sp)
+            slot = step_buckets.setdefault(sm, [0, 0, 0])
+            slot[0] += step["input_tokens"]
+            slot[1] += step["output_tokens"]
+            slot[2] += step["cached_input_tokens"]
+        attempt_cost = round(
+            sum(
+                estimate_cost(m, b[0], b[1], cached_input_tokens=b[2])
+                for m, b in step_buckets.items()
+            ),
+            6,
+        )
         attempts.append({
             "node_id": node_id,
             "task_id": task["id"],
             "attempt": attempt_counter[node_id],
             "status": task["status"],
+            "model": attempt_models[-1] if attempt_models else task.get("model"),
+            "provider": attempt_providers[-1] if attempt_providers else task.get("provider"),
             "started_at": task["started_at"],
             "finished_at": task["finished_at"],
             "duration_ms": duration_ms(task["started_at"], task["finished_at"]),
@@ -177,9 +202,7 @@ def build_trace(
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "cached_input_tokens": cached_input_tokens,
-            "cost_usd": estimate_cost(
-                model, input_tokens, output_tokens, cached_input_tokens=cached_input_tokens
-            ),
+            "cost_usd": attempt_cost,
         })
 
     # 按节点聚合（重试会留下多行）：关键路径、最慢节点、token 最多都以节点为单位
@@ -241,22 +264,15 @@ def build_trace(
     planner_in = int(workflow.get("planner_input_tokens") or 0)
     planner_out = int(workflow.get("planner_output_tokens") or 0)
     planner_ms = int(workflow.get("planner_duration_ms") or 0)
-    planner_cost = estimate_cost(model, planner_in, planner_out)
+    planner_model = workflow.get("planner_model") or model
+    planner_provider = workflow.get("planner_provider")
 
-    comp_usage = _load_compaction_usage(store.db_path, workflow_id)
-    comp_cost = estimate_cost(
-        model,
-        comp_usage["input_tokens"],
-        comp_usage["output_tokens"],
-        cached_input_tokens=comp_usage["cached_input_tokens"],
-    )
-    total_in = planner_in + comp_usage["input_tokens"] + sum(item["input_tokens"] for item in attempts)
-    total_out = planner_out + comp_usage["output_tokens"] + sum(item["output_tokens"] for item in attempts)
-    total_cached = comp_usage["cached_input_tokens"] + sum(
-        item["cached_input_tokens"] for item in attempts
-    )
-    cache_hit_rate = round(total_cached / total_in, 4) if total_in > 0 else 0.0
-    total_cost_usd = estimate_cost(model, total_in, total_out, cached_input_tokens=total_cached)
+    cost_summary = workflow_cost(store.db_path, workflow_id, model)
+    planner_cost = cost_summary["planner_cost_usd"]
+    comp_cost = cost_summary["compaction_cost_usd"]
+    total_cached = cost_summary["cached_input_tokens"]
+    cache_hit_rate = cost_summary["cache_hit_rate"]
+    total_cost_usd = cost_summary["cost_usd"]
 
     return {
         "workflow_id": workflow_id,
@@ -266,22 +282,25 @@ def build_trace(
         "updated_at": workflow["updated_at"],
         "duration_ms": wall_ms,
         "planner": {
+            "model": planner_model,
+            "provider": planner_provider,
             "duration_ms": planner_ms,
             "input_tokens": planner_in,
             "output_tokens": planner_out,
             "cost_usd": planner_cost,
         },
         "compaction": {
-            "input_tokens": comp_usage["input_tokens"],
-            "output_tokens": comp_usage["output_tokens"],
-            "cached_input_tokens": comp_usage["cached_input_tokens"],
+            "input_tokens": cost_summary["compaction_input_tokens"],
+            "output_tokens": cost_summary["compaction_output_tokens"],
+            "cached_input_tokens": _load_compaction_usage(store.db_path, workflow_id)["cached_input_tokens"],
             "cost_usd": comp_cost,
         },
         "cache": {
             "cached_input_tokens": total_cached,
             "cache_hit_rate": cache_hit_rate,
-            "cache_saved_usd": estimate_cache_savings(model, total_cached),
+            "cache_saved_usd": cost_summary["cache_saved_usd"],
         },
+        "by_model": cost_summary["by_model"],
         "attempts": attempts,
         "nodes": node_list,
         "critical_path": critical_path,

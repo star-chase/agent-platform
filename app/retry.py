@@ -8,6 +8,9 @@ T = TypeVar("T")
 
 def is_retryable_error(error: Exception) -> bool:
     """判断异常是否属于瞬时错误，适合重试。"""
+    explicit = getattr(error, "retryable", None)
+    if isinstance(explicit, bool):
+        return explicit
     if isinstance(error, TimeoutError):
         return True
     status_code = getattr(error, "status_code", None)

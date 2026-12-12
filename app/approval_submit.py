@@ -11,9 +11,13 @@
     任务就会"凭空跑起来而没有任何记录"。
 """
 
+import logging
 from typing import Any, Callable
 
 from app.approvals import decide_approval
+from app.memory import consolidate_approval_feedback
+
+logger = logging.getLogger(__name__)
 
 
 def decide_and_enqueue(
@@ -24,15 +28,26 @@ def decide_and_enqueue(
     db_path: str | None = None,
     enqueue: Callable[[str], Any] | None = None,
 ) -> dict:
-    """处理一次人类决策；批准时把任务重新入队。
-
-    Returns:
-        decide_approval 的返回值（approval / task_id / task_status / should_enqueue）
-
-    顺序很重要：**先落库（decide_approval）、后投递（enqueue）**。
-    反过来一旦事务回滚，任务就会"凭空跑起来而系统里没有任何记录"。
-    """
+    """处理一次人类决策；批准时把任务重新入队，并将非空人工批注沉淀进长期记忆（Phase 3）。"""
     result = decide_approval(db_path, approval_id, approved, comment, decided_by)
+    if comment and comment.strip():
+        approval_info = result.get("approval") or {}
+        try:
+            consolidate_approval_feedback(
+                db_path,
+                approval_id=approval_id,
+                workflow_id=approval_info.get("workflow_id"),
+                node_id=approval_info.get("node_id"),
+                approved=approved,
+                comment=comment,
+                decided_by=decided_by,
+                reason=approval_info.get("reason"),
+            )
+        except Exception as exc:  # noqa: BLE001 —— 记忆沉淀失败绝不阻塞审批主流程
+            logger.warning(
+                "approval_memory_consolidate_failed",
+                extra={"approval_id": approval_id, "error": str(exc)},
+            )
     if result["should_enqueue"]:
         if enqueue is None:
             raise RuntimeError(

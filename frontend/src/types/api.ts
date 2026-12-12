@@ -1,4 +1,4 @@
-export type WorkflowStatus = "PLANNING" | "RUNNING" | "COMPLETED" | "FAILED";
+export type WorkflowStatus = "PLANNING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 
 export type TaskStatus =
   | "PENDING"
@@ -9,7 +9,16 @@ export type TaskStatus =
   | "CANCELLED"
   | "BUDGET_EXCEEDED";
 
-export type AgentRole = "researcher" | "analyst" | "writer" | string;
+export type AgentRole =
+  | "researcher"
+  | "analyst"
+  | "writer"
+  | "market_intel"
+  | "media_strategist"
+  | "creative_director"
+  | "ad_compliance_auditor"
+  | "campaign_publisher"
+  | string;
 
 export interface DagNodeSpec {
   id: string;
@@ -17,6 +26,11 @@ export interface DagNodeSpec {
   agent_type?: AgentRole;
   depends_on?: string[];
   requires_approval?: boolean;
+  output_artifact_type?: string;
+  use_blackboard?: boolean;
+  revise_target?: string;
+  max_revisions?: number;
+  on_max_revisions?: string;
 }
 
 export interface WorkflowDag {
@@ -28,6 +42,9 @@ export interface WorkflowSummary {
   goal: string;
   status: WorkflowStatus;
   budget_usd: number | null;
+  domain?: string;
+  playbook_id?: string | null;
+  brand_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -35,6 +52,7 @@ export interface WorkflowSummary {
 export interface WorkflowRecord extends WorkflowSummary {
   dag: WorkflowDag;
   final_output: string | null;
+  metadata?: Record<string, unknown>;
 }
 
 export interface TaskRecord {
@@ -45,6 +63,9 @@ export interface TaskRecord {
   status: TaskStatus;
   answer: string | null;
   max_iterations: number;
+  model?: string | null;
+  provider?: string | null;
+  revision_round?: number;
   started_at?: string | null;
   finished_at?: string | null;
   created_at: string;
@@ -82,6 +103,15 @@ export interface ApprovalItem {
   question: string;
 }
 
+export interface ModelCostBreakdown {
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  cost_usd: number;
+  cache_saved_usd: number;
+  calls?: number;
+}
+
 export interface WorkflowCostReport {
   workflow_id: string;
   model: string;
@@ -101,6 +131,7 @@ export interface WorkflowCostReport {
   compaction_input_tokens?: number;
   compaction_output_tokens?: number;
   compaction_cost_usd?: number;
+  by_model?: Record<string, ModelCostBreakdown>;
 }
 
 export interface PlannerTraceSummary {
@@ -186,6 +217,7 @@ export interface WorkflowSseEvent {
     | "node_state"
     | "node_dispatched"
     | "node_waiting_approval"
+    | "node_revision_requested"
     | "node_finished"
     | "workflow_finished"
     | string;
@@ -196,6 +228,14 @@ export interface WorkflowSseEvent {
   task_id?: string;
   attempt?: number;
   answer?: string | null;
+  // Critic–Revise 审校打回修订事件字段
+  from_node?: string;
+  target_node?: string;
+  revision_round?: number;
+  max_revisions?: number;
+  issues_count?: number;
+  summary?: string;
+  escalated_to_approval?: boolean;
 }
 
 export type SseConnectionState = "idle" | "connecting" | "live" | "reconnecting" | "closed" | "error";
@@ -204,6 +244,152 @@ export interface MergedNodeState {
   node_id: string;
   status: TaskStatus | "UNSCHEDULED";
   attempt: number;
+  revision_round?: number;
   latest_task_id: string | null;
   answer: string | null;
+}
+
+export interface RevisionEventItem {
+  from_node: string;
+  target_node: string;
+  revision_round: number;
+  max_revisions?: number;
+  issues_count?: number;
+  summary?: string;
+  escalated_to_approval?: boolean;
+  ts: string;
+}
+
+// ---- Phase 2~5 领域包、Playbook、L2 黑板、L3/L4 记忆与合规类型 ----
+
+export interface PlaybookSummary {
+  id: string;
+  domain: string;
+  name: string;
+  description: string;
+}
+
+export interface DomainSummary {
+  name: string;
+  title: string;
+  description: string;
+  default_agent_type: string;
+  default_playbook_id: string | null;
+  roles: string[];
+  tools: string[];
+  playbooks: PlaybookSummary[];
+}
+
+export interface ArtifactRecord {
+  id: string;
+  workflow_id: string;
+  node_id: string;
+  task_id: string | null;
+  artifact_type: string;
+  version: number;
+  title: string | null;
+  summary: string | null;
+  content: unknown;
+  citations: string[];
+  created_at: string;
+}
+
+export interface ComplianceViolation {
+  severity: "high" | "medium" | "low" | string;
+  location: string;
+  rule: string;
+  category?: string;
+  matched_text: string;
+  detail: string;
+  suggestion: string;
+}
+
+export interface ComplianceCheckResult {
+  passed: boolean;
+  recommended_verdict: "PASS" | "REVISE" | "REJECT" | string;
+  score: number;
+  summary: string;
+  checked_channels: string[];
+  rules_checked: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  violations: ComplianceViolation[];
+}
+
+export interface ComplianceRuleRecord {
+  id: string;
+  scope: string;
+  rule_code: string;
+  category: string;
+  match_type: string;
+  pattern: string;
+  severity: string;
+  description: string;
+  suggestion: string | null;
+  status: string;
+}
+
+export interface BrandSummaryItem {
+  brand_id: string;
+  active_memories: number;
+  candidate_memories: number;
+  episodic_memories: number;
+}
+
+export interface BrandMemoryRecord {
+  id: string;
+  brand_id: string;
+  category: string;
+  memory_key: string;
+  value: unknown;
+  status: "CANDIDATE" | "ACTIVE" | "SUPERSEDED" | "ARCHIVED" | string;
+  source: string | null;
+  superseded_by: string | null;
+  expires_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EpisodicMemoryRecord {
+  id: string;
+  brand_id: string;
+  memory_type: string;
+  channel: string | null;
+  title: string;
+  summary: string;
+  content: unknown;
+  tags: string[];
+  confidence: number;
+  outcome_score: number;
+  source_workflow_id: string | null;
+  status: string;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export interface MaterialUploadResult {
+  material_id: string;
+  filename: string;
+  title: string;
+  brand_id: string | null;
+  char_count: number;
+  line_count: number;
+  parsed_json: boolean;
+  brief_excerpt: string;
+  artifact: ArtifactRecord | null;
+  memory: BrandMemoryRecord | null;
+}
+
+export interface AuthPrincipal {
+  tenant_id: string;
+  role: string;
+  allowed_brands: string[];
+  is_wildcard: boolean;
+}
+
+export interface AuthMeResponse {
+  auth_enabled: boolean;
+  authenticated: boolean;
+  principal: AuthPrincipal | null;
 }

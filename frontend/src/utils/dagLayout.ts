@@ -125,6 +125,29 @@ export function buildDagFlowElements(
         },
       });
     }
+    // Phase 5：绘制 Critic–Revise 审校打回虚线反馈边
+    if (spec.revise_target && byId.has(spec.revise_target)) {
+      const targetRev = nodeStates[spec.revise_target]?.revision_round ?? 0;
+      edges.push({
+        id: `revise:${spec.id}->${spec.revise_target}`,
+        source: spec.id,
+        target: spec.revise_target,
+        type: "smoothstep",
+        animated: targetRev > 0,
+        label:
+          targetRev > 0
+            ? `Revise R${targetRev}/${spec.max_revisions ?? 2}`
+            : `Revise ≤${spec.max_revisions ?? 2}`,
+        labelStyle: { fill: "#fbbf24", fontSize: 10, fontFamily: "monospace" },
+        labelBgStyle: { fill: "#0f172a", fillOpacity: 0.9 },
+        labelBgPadding: [4, 2] as [number, number],
+        style: {
+          stroke: "#f59e0b",
+          strokeWidth: 1.5,
+          strokeDasharray: "5 4",
+        },
+      });
+    }
   }
 
   return { nodes, edges };

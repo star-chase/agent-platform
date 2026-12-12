@@ -25,6 +25,9 @@ jobs:
       - name: Scenario evals
         run: python -m evals.run_evals --check --report evals/report.md
 
+      - name: Domain evals (ad_studio replay)
+        run: python -m evals.run_evals --domain ad_studio --mode replay --check --report evals/ad-studio-report.md
+
       - name: Check MCP server（工具 schema 自检）
         run: python -m app.mcp.server --list-tools > /dev/null
 

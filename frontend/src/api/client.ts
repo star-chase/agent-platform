@@ -1,5 +1,15 @@
 import type {
   ApprovalItem,
+  ArtifactRecord,
+  AuthMeResponse,
+  BrandMemoryRecord,
+  BrandSummaryItem,
+  ComplianceCheckResult,
+  ComplianceRuleRecord,
+  DomainSummary,
+  EpisodicMemoryRecord,
+  MaterialUploadResult,
+  PlaybookSummary,
   SseConnectionState,
   TaskDetailResponse,
   WorkflowCostReport,
@@ -9,13 +19,39 @@ import type {
   WorkflowTrace,
 } from "../types/api";
 
+const API_KEY_STORAGE = "agent_platform_api_key";
+
+export function getStoredApiKey(): string {
+  try {
+    return window.sessionStorage.getItem(API_KEY_STORAGE) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredApiKey(key: string): void {
+  try {
+    const trimmed = key.trim();
+    if (trimmed) {
+      window.sessionStorage.setItem(API_KEY_STORAGE, trimmed);
+    } else {
+      window.sessionStorage.removeItem(API_KEY_STORAGE);
+    }
+  } catch {
+    // ignore storage restriction
+  }
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const apiKey = getStoredApiKey();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(apiKey ? { "X-API-Key": apiKey } : {}),
+    ...((init?.headers as Record<string, string> | undefined) ?? {}),
+  };
   const resp = await fetch(url, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
     ...init,
+    headers,
   });
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`;
@@ -39,26 +75,65 @@ export async function checkHealth(): Promise<boolean> {
   }
 }
 
-export async function listWorkflows(limit = 30): Promise<WorkflowSummary[]> {
-  const data = await requestJson<{ workflows: WorkflowSummary[] }>(`/workflows?limit=${limit}`);
+export async function getAuthMe(): Promise<AuthMeResponse> {
+  return requestJson<AuthMeResponse>("/auth/me");
+}
+
+export async function listDomains(): Promise<DomainSummary[]> {
+  const data = await requestJson<{ domains: DomainSummary[] }>("/domains");
+  return data.domains;
+}
+
+export async function listPlaybooks(domain?: string): Promise<PlaybookSummary[]> {
+  const qs = domain ? `?domain=${encodeURIComponent(domain)}` : "";
+  const data = await requestJson<{ playbooks: PlaybookSummary[] }>(`/playbooks${qs}`);
+  return data.playbooks;
+}
+
+export async function listWorkflows(limit = 30, domain?: string): Promise<WorkflowSummary[]> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (domain && domain !== "all") {
+    params.set("domain", domain);
+  }
+  const data = await requestJson<{ workflows: WorkflowSummary[] }>(`/workflows?${params.toString()}`);
   return data.workflows;
 }
 
-export async function submitWorkflow(goal: string, budgetUsd: number | null): Promise<{
+export interface SubmitWorkflowPayload {
+  goal: string;
+  budget_usd: number | null;
+  domain?: string;
+  playbook_id?: string | null;
+  context?: Record<string, unknown> | null;
+}
+
+export async function submitWorkflow(payload: SubmitWorkflowPayload): Promise<{
   workflow_id: string;
   status: string;
+  domain?: string;
+  playbook_id?: string | null;
 }> {
   return requestJson("/workflows", {
     method: "POST",
     body: JSON.stringify({
-      goal,
-      budget_usd: budgetUsd,
+      goal: payload.goal,
+      budget_usd: payload.budget_usd,
+      domain: payload.domain ?? "general",
+      playbook_id: payload.playbook_id ?? null,
+      context: payload.context ?? null,
     }),
   });
 }
 
 export async function getWorkflowDetail(workflowId: string): Promise<WorkflowDetailResponse> {
   return requestJson<WorkflowDetailResponse>(`/workflows/${encodeURIComponent(workflowId)}`);
+}
+
+export async function getWorkflowArtifacts(workflowId: string): Promise<ArtifactRecord[]> {
+  const data = await requestJson<{ workflow_id: string; artifacts: ArtifactRecord[] }>(
+    `/workflows/${encodeURIComponent(workflowId)}/artifacts`
+  );
+  return data.artifacts;
 }
 
 export async function getWorkflowCost(workflowId: string): Promise<WorkflowCostReport> {
@@ -98,6 +173,118 @@ export async function decideApproval(
   });
 }
 
+// ---- 品牌记忆（L3/L4）、合规检查与素材上传 API ----
+
+export async function listBrands(): Promise<BrandSummaryItem[]> {
+  const data = await requestJson<{ brands: BrandSummaryItem[] }>("/brands");
+  return data.brands;
+}
+
+export async function seedDemoBrandLumi(): Promise<{ brand_id: string; seeded_items: number }> {
+  return requestJson("/brands/demo-seed", { method: "POST" });
+}
+
+export async function listBrandMemories(
+  brandId: string,
+  status: string = "ALL"
+): Promise<BrandMemoryRecord[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  const data = await requestJson<{ brand_id: string; memories: BrandMemoryRecord[] }>(
+    `/brands/${encodeURIComponent(brandId)}/memories${qs}`
+  );
+  return data.memories;
+}
+
+export async function putBrandMemory(
+  brandId: string,
+  payload: {
+    category: string;
+    memory_key: string;
+    value: unknown;
+    status?: string;
+    source?: string;
+  }
+): Promise<BrandMemoryRecord> {
+  const data = await requestJson<{ memory: BrandMemoryRecord }>(
+    `/brands/${encodeURIComponent(brandId)}/memories`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.memory;
+}
+
+export async function listBrandEpisodic(
+  brandId: string,
+  query = "",
+  limit = 15
+): Promise<EpisodicMemoryRecord[]> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (query.trim()) params.set("query", query.trim());
+  const data = await requestJson<{ brand_id: string; memories: EpisodicMemoryRecord[] }>(
+    `/brands/${encodeURIComponent(brandId)}/episodic?${params.toString()}`
+  );
+  return data.memories;
+}
+
+export async function promoteMemory(
+  table: "brand_memories" | "episodic_memories" | "compliance_rules",
+  memoryId: string
+): Promise<unknown> {
+  return requestJson(
+    `/memories/${encodeURIComponent(table)}/${encodeURIComponent(memoryId)}/promote`,
+    { method: "POST" }
+  );
+}
+
+export async function archiveMemory(
+  table: "brand_memories" | "episodic_memories" | "compliance_rules",
+  memoryId: string
+): Promise<unknown> {
+  return requestJson(
+    `/memories/${encodeURIComponent(table)}/${encodeURIComponent(memoryId)}/archive`,
+    { method: "POST" }
+  );
+}
+
+export async function listComplianceRules(
+  brandId?: string,
+  channel?: string
+): Promise<ComplianceRuleRecord[]> {
+  const params = new URLSearchParams();
+  if (brandId) params.set("brand_id", brandId);
+  if (channel) params.set("channel", channel);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  const data = await requestJson<{ rules: ComplianceRuleRecord[] }>(`/compliance/rules${qs}`);
+  return data.rules;
+}
+
+export async function checkAdCompliance(payload: {
+  content: string | Record<string, unknown>;
+  brand_id?: string | null;
+  channels?: string[] | null;
+}): Promise<ComplianceCheckResult> {
+  return requestJson<ComplianceCheckResult>("/compliance/check", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function uploadMaterial(payload: {
+  filename: string;
+  content: string;
+  title?: string;
+  brand_id?: string | null;
+  workflow_id?: string | null;
+  save_as_memory_category?: string | null;
+}): Promise<MaterialUploadResult> {
+  return requestJson<MaterialUploadResult>("/materials/upload", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export interface SseSubscriptionOptions {
   workflowId: string;
   onEvent: (event: WorkflowSseEvent) => void;
@@ -110,15 +297,11 @@ export const WORKFLOW_SSE_EVENT_TYPES = [
   "node_state",
   "node_dispatched",
   "node_waiting_approval",
+  "node_revision_requested",
   "node_finished",
   "workflow_finished",
 ] as const;
 
-/**
- * 健壮的 Workflow SSE 订阅：
- * - 后端采用「先订阅 Redis、再吐全量 DB 快照、再推增量事件」防丢机制，并通过具名 `event:` 字段推送；
- * - 前端显式监听所有具名事件（并保留 onmessage 兜底），配合指数退避自动重连（1s -> 2s -> 4s -> 8s）与终态自动关闭。
- */
 export function subscribeWorkflowEvents({
   workflowId,
   onEvent,
@@ -156,7 +339,7 @@ export function subscribeWorkflowEvents({
       if (
         event.type === "workflow_finished" ||
         (event.type === "workflow_state" &&
-          (event.status === "COMPLETED" || event.status === "FAILED"))
+          (event.status === "COMPLETED" || event.status === "FAILED" || event.status === "CANCELLED"))
       ) {
         terminalReached = true;
         closeSource();
@@ -172,7 +355,9 @@ export function subscribeWorkflowEvents({
     closeSource();
     onStateChange(attempt === 0 ? "connecting" : "reconnecting");
 
-    const es = new EventSource(`/workflows/${encodeURIComponent(workflowId)}/events`);
+    const apiKey = getStoredApiKey();
+    const qs = apiKey ? `?api_key=${encodeURIComponent(apiKey)}` : "";
+    const es = new EventSource(`/workflows/${encodeURIComponent(workflowId)}/events${qs}`);
     source = es;
 
     es.onopen = () => {
@@ -181,7 +366,6 @@ export function subscribeWorkflowEvents({
       onStateChange("live");
     };
 
-    // 浏览器 EventSource 规范：具名 SSE（带 `event: xxx`）不会触发 onmessage，必须逐一 addEventListener
     es.onmessage = handleMessage;
     for (const eventType of WORKFLOW_SSE_EVENT_TYPES) {
       es.addEventListener(eventType, handleMessage as EventListener);

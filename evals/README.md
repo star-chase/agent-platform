@@ -70,3 +70,27 @@ python -m evals.compare_single_vs_multi --mode real --runs 5 --report evals/comp
 ```
 
 默认每题重复 5 次，汇报均值与最小/最大耗时、多要点 rubric 质量分与对齐配置；真实模型实测数据与基于差值阈值的本次运行观察见 [`evals/compare-report.md`](compare-report.md)。
+
+## `ad_studio` 业务领域 Harness 评测（Cassette Record & Replay 双模）
+
+针对广告投放策划与创意合规工作台（`ad_studio`），提供 12 条面向真实业务风险与端到端闭环的评测集（[`ad_studio_scenarios.jsonl`](ad_studio_scenarios.jsonl)），覆盖 5 大维度：
+
+| 分类 | 条数 | 核心验证点 |
+| --- | --- | --- |
+| `compliance` | 3 | 广告法三大红线确定性拦截、小红书/抖音渠道精准分流、幽灵功效资质编号捕获 |
+| `memory` | 3 | 跨品牌 `brand_id` 零串号、HITL 驳回 `CANDIDATE -> ACTIVE` 写入门控、L4 竞品 TTL 缓存 |
+| `critic_loop` | 2 | Critic–Revise 自动收敛（含引擎级确定性合规底线）、超限升格 HITL 人工裁决 |
+| `governance` | 2 | `ad_publish_campaign` 引擎强制 HITL + 防参数调包、`O/`+`A/` 双协议多模型 `/cost` 与 `/trace` 对账 |
+| `e2e_workflow` | 2 | 真实 DeepSeek + DeepSeek Web Search 录制的端到端工作流（快速合规闭环 & 5 节点全链路） |
+
+### 怎么跑
+
+```bash
+# CI / 本地离线回放（零网络、零 API 消耗，< 0.2s 跑完 12/12；本地合规/预算/策略工具仍 100% 真实运行）
+python -m evals.run_evals --domain ad_studio --mode replay --report evals/ad-studio-report.md --check
+
+# 接入真实 DeepSeek API 端到端压测并重录磁带（落盘 evals/cassettes/*.json，绝不保存 API Key）
+python -m evals.run_evals --domain ad_studio --mode live --record --category e2e_workflow --check
+```
+
+最新评分卡见 [`evals/ad-studio-report.md`](ad-studio-report.md)，录制磁带位于 `evals/cassettes/`，已在 `.github/workflows/ci.yml` 中接入自动回归。

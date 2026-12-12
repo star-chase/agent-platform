@@ -30,14 +30,43 @@ SQLite 路径**故意保留**：230 条离线测试跑在临时 SQLite 上只要
 "能换库"不等于"必须换库"—— 测试用 SQLite、生产用 PG，是这个项目最划算的组合。
 """
 
+from contextlib import contextmanager
+import contextvars
 import os
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 
 from app.config import get_settings
 
 DEFAULT_DB_PATH = "agent.db"
 SQLITE_TIMEOUT_SECONDS = 30
+_ACTIVE_DB_PATH: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "agent_platform_active_db_path", default=None
+)
+# PostgreSQL 进程级 schema 校验缓存：避免每次请求构造 Store 时重复 DDL 引发 AccessExclusiveLock 死锁
+_PG_SCHEMA_LOCK = threading.Lock()
+_ENSURED_PG_URLS: set[str] = set()
+_PG_MIGRATE_ADVISORY_LOCK_KEY = 88421001
+
+
+def reset_schema_cache() -> None:
+    """清空 PostgreSQL 进程级 schema 已校验缓存（仅测试或重建库后调用）。"""
+    with _PG_SCHEMA_LOCK:
+        _ENSURED_PG_URLS.clear()
+
+
+@contextmanager
+def scoped_db_path(db_path: str | None):
+    """在当前执行上下文（含透传子线程）临时绑定 db_path，供领域/记忆工具精准定位当前任务库。"""
+    if not db_path:
+        yield
+        return
+    token = _ACTIVE_DB_PATH.set(db_path)
+    try:
+        yield
+    finally:
+        _ACTIVE_DB_PATH.reset(token)
 
 
 def utc_now_ms() -> str:
@@ -65,17 +94,10 @@ def utc_after_seconds_ms(seconds: float) -> str:
 
 
 def get_db_path() -> str:
-    """当前进程该用哪个库（阶段 8-B 起统一由 app.config 提供）。
-
-    **全项目唯一的库路径来源。** 以前每个文件各写一遍
-    `os.getenv("DATABASE_PATH", "agent.db")`，而 `app/main.py` 的单 Agent 端点
-    干脆写死 `sqlite3.connect("agent.db")` —— 于是只要 DATABASE_PATH 不是默认值，
-    API 写一个库、worker 读另一个库：任务提交返回 202，然后永远不执行、零报错
-    （2026-10-01 真实踩到，单测全绿）。默认值重复 N 遍 = 漏改 N-1 次。
-
-    做成函数而不是模块级常量：`connect()` 也是每次调用现读环境变量，
-    保持"改了环境变量立刻生效"的语义一致。
-    """
+    """当前进程该用哪个库（优先使用 scoped_db_path 绑定，其次 app.config）。"""
+    scoped = _ACTIVE_DB_PATH.get()
+    if scoped:
+        return scoped
     return get_settings().database_path
 
 
@@ -361,19 +383,34 @@ def connect(db_path: str | None = None, *, row_factory: bool = False) -> Connect
     return Connection(raw, "sqlite")
 
 
-def ensure_schema(conn: Connection) -> None:
+def ensure_schema(conn: Connection, *, force: bool = False) -> None:
     """幂等地建齐所有表并补齐后加的列。两个方言各一套 DDL。
 
     为什么只有 DDL 必须分家：类型系统、迁移语法、`rowid` 的有无都是两套东西；
     而 DML（增删改查）的差异只有占位符/时间函数，`_translate()` 就够了。
     **分支越少，越不容易漏改** —— 这里只分一次。
+
+    PostgreSQL 并发安全（生产日志排障沉淀）：
+    PG 中 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` 即使列已存在也会加 `AccessExclusiveLock`，
+    与并发业务 `SELECT ... JOIN` 交叉极易触发 AB-BA 死锁。因此 PG 侧：
+    1. 非 `force` 调用命中进程级缓存直接零 SQL 返回；
+    2. 首次探测仅读无锁目录 `information_schema.columns`，表列齐全则零 DDL 退出；
+    3. 仅确有缺失时才获取事务级咨询锁 `pg_advisory_xact_lock` 并按需执行缺失 DDL。
     """
-    # getattr 兜底：测试里有些地方直接传原始的 sqlite3 连接（它们只是要个临时库），
-    # 让适配层容忍这一点，比逼着 9 个测试文件改写法划算。
     if getattr(conn, "dialect", "sqlite") == "postgres":
-        _ensure_schema_postgres(conn)
-    else:
-        _ensure_schema_sqlite(conn)
+        cache_key = get_database_url() or "__postgres__"
+        if not force:
+            with _PG_SCHEMA_LOCK:
+                if cache_key in _ENSURED_PG_URLS:
+                    return
+        changed = _ensure_schema_postgres(conn)
+        if changed:
+            conn.commit()
+        with _PG_SCHEMA_LOCK:
+            _ENSURED_PG_URLS.add(cache_key)
+        return
+
+    _ensure_schema_sqlite(conn)
     conn.commit()
 
 
@@ -441,6 +478,103 @@ def _ensure_schema_sqlite(conn: Connection) -> None:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS artifacts (
+            id TEXT PRIMARY KEY,
+            workflow_id TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            task_id TEXT,
+            artifact_type TEXT NOT NULL DEFAULT 'document',
+            version INTEGER NOT NULL DEFAULT 1,
+            title TEXT,
+            summary TEXT,
+            content_json TEXT NOT NULL,
+            citations_json TEXT DEFAULT '[]',
+            created_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (workflow_id) REFERENCES workflows(id)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_artifacts_wf_node "
+        "ON artifacts (workflow_id, node_id, version)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS brand_memories (
+            id TEXT PRIMARY KEY,
+            brand_id TEXT NOT NULL,
+            category TEXT NOT NULL,
+            memory_key TEXT NOT NULL,
+            value_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            confidence REAL DEFAULT 1.0,
+            source TEXT DEFAULT 'manual',
+            source_workflow_id TEXT,
+            source_approval_id TEXT,
+            superseded_by TEXT,
+            expires_at TEXT,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_brand_memories_scope "
+        "ON brand_memories (brand_id, status, category)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS compliance_rules (
+            id TEXT PRIMARY KEY,
+            scope TEXT NOT NULL DEFAULT 'global',
+            rule_code TEXT NOT NULL,
+            category TEXT NOT NULL,
+            pattern TEXT NOT NULL,
+            match_type TEXT NOT NULL DEFAULT 'regex',
+            severity TEXT NOT NULL DEFAULT 'high',
+            description TEXT NOT NULL,
+            suggestion TEXT,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            source TEXT DEFAULT 'builtin',
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_compliance_rules_scope "
+        "ON compliance_rules (scope, status)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS episodic_memories (
+            id TEXT PRIMARY KEY,
+            brand_id TEXT NOT NULL,
+            memory_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            content_json TEXT NOT NULL,
+            tags_json TEXT DEFAULT '[]',
+            channel TEXT,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            confidence REAL DEFAULT 0.8,
+            outcome_score REAL DEFAULT 0.5,
+            source_workflow_id TEXT,
+            source_approval_id TEXT,
+            expires_at TEXT,
+            access_count INTEGER DEFAULT 0,
+            last_accessed_at TEXT,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_episodic_memories_brand "
+        "ON episodic_memories (brand_id, memory_type, status)"
+    )
 
     # 后加的列：SQLite 没有 ADD COLUMN IF NOT EXISTS，只能先查 PRAGMA 再决定加不加
     task_columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
@@ -456,6 +590,10 @@ def _ensure_schema_sqlite(conn: Connection) -> None:
         ("compaction_input_tokens", "INTEGER DEFAULT 0"),
         ("compaction_output_tokens", "INTEGER DEFAULT 0"),
         ("compaction_cached_tokens", "INTEGER DEFAULT 0"),
+        ("model", "TEXT"),
+        ("provider", "TEXT"),
+        ("compaction_checkpoint_json", "TEXT"),
+        ("revision_round", "INTEGER DEFAULT 0"),
     ):
         if column not in task_columns:
             conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} {ddl}")
@@ -467,6 +605,8 @@ def _ensure_schema_sqlite(conn: Connection) -> None:
         ("input_tokens", "INTEGER DEFAULT 0"),
         ("output_tokens", "INTEGER DEFAULT 0"),
         ("cached_input_tokens", "INTEGER DEFAULT 0"),
+        ("model", "TEXT"),
+        ("provider", "TEXT"),
     ):
         if column not in step_columns:
             conn.execute(f"ALTER TABLE steps ADD COLUMN {column} {ddl}")
@@ -477,22 +617,19 @@ def _ensure_schema_sqlite(conn: Connection) -> None:
         ("planner_input_tokens", "INTEGER DEFAULT 0"),
         ("planner_output_tokens", "INTEGER DEFAULT 0"),
         ("planner_duration_ms", "INTEGER DEFAULT 0"),
+        ("planner_model", "TEXT"),
+        ("planner_provider", "TEXT"),
+        ("domain", "TEXT DEFAULT 'general'"),
+        ("playbook_id", "TEXT"),
+        ("metadata_json", "TEXT"),
     ):
         if column not in workflow_columns:
             conn.execute(f"ALTER TABLE workflows ADD COLUMN {column} {ddl}")
 
 
-def _ensure_schema_postgres(conn: Connection) -> None:
-    """PostgreSQL 版建表。
-
-    两个关键差异：
-    1. **`tasks.seq` 显式自增列**：SQLite 有隐式的 `rowid`，PG 没有。
-       而"节点级重试按插入顺序判定最新一次尝试"（5-G 的核心不变式）**依赖插入顺序**，
-       所以必须把它变成显式的一等公民。`_translate()` 负责把 SQL 里的 rowid 改写成 seq。
-    2. `ADD COLUMN IF NOT EXISTS` 是 PG 原生语法 —— 迁移逻辑比 SQLite 侧更短，
-       不用先查 PRAGMA 再决定（阶段 3 那套 try/except duplicate column 也可以退休了）。
-    """
-    conn.execute(
+_PG_TABLE_DDL: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "tasks",
         f"""
         CREATE TABLE IF NOT EXISTS tasks (
             id TEXT PRIMARY KEY,
@@ -506,9 +643,11 @@ def _ensure_schema_postgres(conn: Connection) -> None:
             started_at TEXT,
             finished_at TEXT
         )
-        """
-    )
-    conn.execute(
+        """,
+        (),
+    ),
+    (
+        "steps",
         f"""
         CREATE TABLE IF NOT EXISTS steps (
             id TEXT PRIMARY KEY,
@@ -523,9 +662,11 @@ def _ensure_schema_postgres(conn: Connection) -> None:
             llm_message_json TEXT,
             UNIQUE (task_id, iteration)
         )
-        """
-    )
-    conn.execute(
+        """,
+        (),
+    ),
+    (
+        "workflows",
         f"""
         CREATE TABLE IF NOT EXISTS workflows (
             id TEXT PRIMARY KEY,
@@ -536,9 +677,11 @@ def _ensure_schema_postgres(conn: Connection) -> None:
             created_at TEXT DEFAULT {_PG_NOW_TEXT},
             updated_at TEXT DEFAULT {_PG_NOW_TEXT}
         )
-        """
-    )
-    conn.execute(
+        """,
+        (),
+    ),
+    (
+        "approvals",
         f"""
         CREATE TABLE IF NOT EXISTS approvals (
             id TEXT PRIMARY KEY,
@@ -552,11 +695,113 @@ def _ensure_schema_postgres(conn: Connection) -> None:
             created_at TEXT DEFAULT {_PG_NOW_TEXT},
             decided_at TEXT
         )
-        """
-    )
+        """,
+        (),
+    ),
+    (
+        "artifacts",
+        f"""
+        CREATE TABLE IF NOT EXISTS artifacts (
+            id TEXT PRIMARY KEY,
+            workflow_id TEXT NOT NULL REFERENCES workflows(id),
+            node_id TEXT NOT NULL,
+            task_id TEXT,
+            artifact_type TEXT NOT NULL DEFAULT 'document',
+            version INTEGER NOT NULL DEFAULT 1,
+            title TEXT,
+            summary TEXT,
+            content_json TEXT NOT NULL,
+            citations_json TEXT DEFAULT '[]',
+            created_at TEXT DEFAULT {_PG_NOW_TEXT}
+        )
+        """,
+        (
+            "CREATE INDEX IF NOT EXISTS idx_artifacts_wf_node "
+            "ON artifacts (workflow_id, node_id, version)",
+        ),
+    ),
+    (
+        "brand_memories",
+        f"""
+        CREATE TABLE IF NOT EXISTS brand_memories (
+            id TEXT PRIMARY KEY,
+            brand_id TEXT NOT NULL,
+            category TEXT NOT NULL,
+            memory_key TEXT NOT NULL,
+            value_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            confidence REAL DEFAULT 1.0,
+            source TEXT DEFAULT 'manual',
+            source_workflow_id TEXT,
+            source_approval_id TEXT,
+            superseded_by TEXT,
+            expires_at TEXT,
+            created_at TEXT DEFAULT {_PG_NOW_TEXT},
+            updated_at TEXT DEFAULT {_PG_NOW_TEXT}
+        )
+        """,
+        (
+            "CREATE INDEX IF NOT EXISTS idx_brand_memories_scope "
+            "ON brand_memories (brand_id, status, category)",
+        ),
+    ),
+    (
+        "compliance_rules",
+        f"""
+        CREATE TABLE IF NOT EXISTS compliance_rules (
+            id TEXT PRIMARY KEY,
+            scope TEXT NOT NULL DEFAULT 'global',
+            rule_code TEXT NOT NULL,
+            category TEXT NOT NULL,
+            pattern TEXT NOT NULL,
+            match_type TEXT NOT NULL DEFAULT 'regex',
+            severity TEXT NOT NULL DEFAULT 'high',
+            description TEXT NOT NULL,
+            suggestion TEXT,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            source TEXT DEFAULT 'builtin',
+            created_at TEXT DEFAULT {_PG_NOW_TEXT},
+            updated_at TEXT DEFAULT {_PG_NOW_TEXT}
+        )
+        """,
+        (
+            "CREATE INDEX IF NOT EXISTS idx_compliance_rules_scope "
+            "ON compliance_rules (scope, status)",
+        ),
+    ),
+    (
+        "episodic_memories",
+        f"""
+        CREATE TABLE IF NOT EXISTS episodic_memories (
+            id TEXT PRIMARY KEY,
+            brand_id TEXT NOT NULL,
+            memory_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            content_json TEXT NOT NULL,
+            tags_json TEXT DEFAULT '[]',
+            channel TEXT,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            confidence REAL DEFAULT 0.8,
+            outcome_score REAL DEFAULT 0.5,
+            source_workflow_id TEXT,
+            source_approval_id TEXT,
+            expires_at TEXT,
+            access_count INTEGER DEFAULT 0,
+            last_accessed_at TEXT,
+            created_at TEXT DEFAULT {_PG_NOW_TEXT},
+            updated_at TEXT DEFAULT {_PG_NOW_TEXT}
+        )
+        """,
+        (
+            "CREATE INDEX IF NOT EXISTS idx_episodic_memories_brand "
+            "ON episodic_memories (brand_id, memory_type, status)",
+        ),
+    ),
+)
 
-    # PG 原生支持 IF NOT EXISTS —— 不需要先查 information_schema 再决定
-    for column, ddl in (
+_PG_REQUIRED_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
+    "tasks": (
         ("workflow_id", "TEXT"),
         ("node_id", "TEXT"),
         ("depends_on", "TEXT DEFAULT '[]'"),
@@ -568,14 +813,77 @@ def _ensure_schema_postgres(conn: Connection) -> None:
         ("compaction_input_tokens", "INTEGER DEFAULT 0"),
         ("compaction_output_tokens", "INTEGER DEFAULT 0"),
         ("compaction_cached_tokens", "INTEGER DEFAULT 0"),
-    ):
-        conn.execute(f"ALTER TABLE tasks ADD COLUMN IF NOT EXISTS {column} {ddl}")
+        ("model", "TEXT"),
+        ("provider", "TEXT"),
+        ("compaction_checkpoint_json", "TEXT"),
+        ("revision_round", "INTEGER DEFAULT 0"),
+    ),
+    "steps": (
+        ("llm_message_json", "TEXT"),
+        ("input_tokens", "INTEGER DEFAULT 0"),
+        ("output_tokens", "INTEGER DEFAULT 0"),
+        ("cached_input_tokens", "INTEGER DEFAULT 0"),
+        ("model", "TEXT"),
+        ("provider", "TEXT"),
+    ),
+    "workflows": (
+        ("budget_usd", "REAL"),
+        ("planner_input_tokens", "INTEGER DEFAULT 0"),
+        ("planner_output_tokens", "INTEGER DEFAULT 0"),
+        ("planner_duration_ms", "INTEGER DEFAULT 0"),
+        ("planner_model", "TEXT"),
+        ("planner_provider", "TEXT"),
+        ("domain", "TEXT DEFAULT 'general'"),
+        ("playbook_id", "TEXT"),
+        ("metadata_json", "TEXT"),
+    ),
+}
 
-    conn.execute("ALTER TABLE steps ADD COLUMN IF NOT EXISTS llm_message_json TEXT")
-    conn.execute("ALTER TABLE steps ADD COLUMN IF NOT EXISTS input_tokens INTEGER DEFAULT 0")
-    conn.execute("ALTER TABLE steps ADD COLUMN IF NOT EXISTS output_tokens INTEGER DEFAULT 0")
-    conn.execute("ALTER TABLE steps ADD COLUMN IF NOT EXISTS cached_input_tokens INTEGER DEFAULT 0")
-    conn.execute("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS budget_usd REAL")
-    conn.execute("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS planner_input_tokens INTEGER DEFAULT 0")
-    conn.execute("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS planner_output_tokens INTEGER DEFAULT 0")
-    conn.execute("ALTER TABLE workflows ADD COLUMN IF NOT EXISTS planner_duration_ms INTEGER DEFAULT 0")
+
+def _load_pg_existing_columns(conn: Connection) -> dict[str, set[str]]:
+    rows = conn.execute(
+        "SELECT table_name, column_name FROM information_schema.columns "
+        "WHERE table_schema = current_schema()"
+    ).fetchall()
+    existing: dict[str, set[str]] = {}
+    for row in rows:
+        existing.setdefault(str(row[0]), set()).add(str(row[1]))
+    return existing
+
+
+def _has_missing_pg_schema(existing: dict[str, set[str]]) -> bool:
+    for table_name, _, _ in _PG_TABLE_DDL:
+        if table_name not in existing:
+            return True
+    for table_name, cols in _PG_REQUIRED_COLUMNS.items():
+        present = existing.get(table_name, set())
+        for col_name, _ in cols:
+            if col_name not in present:
+                return True
+    return False
+
+
+def _ensure_schema_postgres(conn: Connection) -> bool:
+    """PostgreSQL 无锁探测 + 咨询锁按需迁移：表列已齐全时零 DDL、零表锁。"""
+    existing = _load_pg_existing_columns(conn)
+    if not _has_missing_pg_schema(existing):
+        return False
+
+    # 仅在确有缺失表/列时才加事务级咨询锁并复检，彻底消除并发 DDL 表锁死锁
+    conn.execute("SELECT pg_advisory_xact_lock(?)", (_PG_MIGRATE_ADVISORY_LOCK_KEY,))
+    existing = _load_pg_existing_columns(conn)
+    if not _has_missing_pg_schema(existing):
+        return False
+
+    for table_name, create_sql, index_sqls in _PG_TABLE_DDL:
+        if table_name not in existing:
+            conn.execute(create_sql)
+            for idx_sql in index_sqls:
+                conn.execute(idx_sql)
+
+    for table_name, cols in _PG_REQUIRED_COLUMNS.items():
+        present = existing.get(table_name, set())
+        for col_name, ddl in cols:
+            if col_name not in present:
+                conn.execute(f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS {col_name} {ddl}")
+    return True

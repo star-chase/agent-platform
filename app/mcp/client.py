@@ -41,6 +41,9 @@ class MCPServerConfig:
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     allowed_tools: list[str] | None = None
     cwd: str | None = None
+    side_effect: str = "read_only"
+    requires_approval: bool = False
+    approval_tools: list[str] | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> MCPServerConfig:
@@ -59,6 +62,9 @@ class MCPServerConfig:
             timeout_seconds=float(raw.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)),
             allowed_tools=raw.get("allowed_tools"),
             cwd=raw.get("cwd"),
+            side_effect=str(raw.get("side_effect") or "read_only"),
+            requires_approval=bool(raw.get("requires_approval", False)),
+            approval_tools=raw.get("approval_tools"),
         )
 
 

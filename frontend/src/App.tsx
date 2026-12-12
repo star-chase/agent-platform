@@ -1,25 +1,36 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
+  Database,
   FileText,
   GitBranch,
+  KeyRound,
+  Layers,
   Plus,
   Radio,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   Wifi,
   WifiOff,
 } from "lucide-react";
 import {
   checkHealth,
+  getAuthMe,
+  getStoredApiKey,
+  getWorkflowArtifacts,
   getWorkflowCost,
   getWorkflowDetail,
   getWorkflowTrace,
+  listBrands,
   listPendingApprovals,
   listWorkflows,
+  setStoredApiKey,
   subscribeWorkflowEvents,
 } from "./api/client";
 import { ApprovalPanel } from "./components/ApprovalPanel";
+import { ArtifactsPanel } from "./components/ArtifactsPanel";
+import { BrandMemoryPanel } from "./components/BrandMemoryPanel";
 import { DagCanvas } from "./components/DagCanvas";
 import { NodeInspector } from "./components/NodeInspector";
 import { StatusBadge, formatMs, formatUsd } from "./components/StatusBadge";
@@ -27,7 +38,11 @@ import { TraceWaterfall } from "./components/TraceWaterfall";
 import { WorkflowComposer } from "./components/WorkflowComposer";
 import type {
   ApprovalItem,
+  ArtifactRecord,
+  AuthMeResponse,
+  BrandSummaryItem,
   MergedNodeState,
+  RevisionEventItem,
   SseConnectionState,
   TaskStatus,
   TraceNodeSummary,
@@ -39,7 +54,7 @@ import type {
   WorkflowTrace,
 } from "./types/api";
 
-type CenterTab = "dag" | "trace" | "approvals" | "output";
+type CenterTab = "dag" | "artifacts" | "trace" | "approvals" | "memory" | "output";
 
 function buildNodeStateMap(detail: WorkflowDetailResponse | null): Record<string, MergedNodeState> {
   const map: Record<string, MergedNodeState> = {};
@@ -49,6 +64,7 @@ function buildNodeStateMap(detail: WorkflowDetailResponse | null): Record<string
       node_id: spec.id,
       status: "UNSCHEDULED",
       attempt: 0,
+      revision_round: 0,
       latest_task_id: null,
       answer: null,
     };
@@ -60,6 +76,7 @@ function buildNodeStateMap(detail: WorkflowDetailResponse | null): Record<string
       node_id: task.node_id,
       status: task.status,
       attempt: (prev?.attempt ?? 0) + 1,
+      revision_round: Math.max(prev?.revision_round ?? 0, task.revision_round ?? 0),
       latest_task_id: task.id,
       answer: task.answer,
     };
@@ -69,12 +86,20 @@ function buildNodeStateMap(detail: WorkflowDetailResponse | null): Record<string
 
 export default function App() {
   const [healthy, setHealthy] = useState<boolean | null>(null);
+  const [authState, setAuthState] = useState<AuthMeResponse | null>(null);
+  const [apiKeyDraft, setApiKeyDraft] = useState(() => getStoredApiKey());
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+
+  const [domainFilter, setDomainFilter] = useState<string>("all");
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
+  const [brands, setBrands] = useState<BrandSummaryItem[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [activeWorkflowId, setActiveWorkflowId] = useState<string | null>(null);
   const [detail, setDetail] = useState<WorkflowDetailResponse | null>(null);
+  const [artifacts, setArtifacts] = useState<ArtifactRecord[]>([]);
   const [liveNodeStates, setLiveNodeStates] = useState<Record<string, MergedNodeState>>({});
   const [liveWorkflowStatus, setLiveWorkflowStatus] = useState<WorkflowStatus | null>(null);
+  const [revisionEvents, setRevisionEvents] = useState<RevisionEventItem[]>([]);
   const [cost, setCost] = useState<WorkflowCostReport | null>(null);
   const [trace, setTrace] = useState<WorkflowTrace | null>(null);
   const [sseState, setSseState] = useState<SseConnectionState>("idle");
@@ -85,27 +110,45 @@ export default function App() {
   const refreshTimerRef = useRef<number | null>(null);
 
   const refreshSidebar = useCallback(async () => {
-    const [ok, list, pending] = await Promise.all([
+    const [ok, auth] = await Promise.all([
       checkHealth(),
-      listWorkflows(30).catch(() => []),
-      listPendingApprovals().catch(() => []),
+      getAuthMe().catch(() => null),
     ]);
     setHealthy(ok);
+    setAuthState(auth);
+    if (auth?.auth_enabled && !auth.authenticated) {
+      setAuthModalOpen(true);
+      setWorkflows([]);
+      setApprovals([]);
+      setBrands([]);
+      return;
+    }
+    const [list, pending, brandList] = await Promise.all([
+      listWorkflows(30, domainFilter).catch(() => []),
+      listPendingApprovals().catch(() => []),
+      listBrands().catch(() => []),
+    ]);
     setWorkflows(list);
     setApprovals(pending);
-    setActiveWorkflowId((prev) => prev ?? list[0]?.id ?? null);
-  }, []);
+    setBrands(brandList);
+    setActiveWorkflowId((prev) => {
+      if (prev && list.some((w) => w.id === prev)) return prev;
+      return list[0]?.id ?? null;
+    });
+  }, [domainFilter]);
 
   const refreshActiveWorkflow = useCallback(async (wfId: string) => {
     setRefreshing(true);
     try {
-      const [wfDetail, wfCost, wfTrace, pending] = await Promise.all([
+      const [wfDetail, wfArts, wfCost, wfTrace, pending] = await Promise.all([
         getWorkflowDetail(wfId),
+        getWorkflowArtifacts(wfId).catch(() => []),
         getWorkflowCost(wfId).catch(() => null),
         getWorkflowTrace(wfId).catch(() => null),
         listPendingApprovals().catch(() => []),
       ]);
       setDetail(wfDetail);
+      setArtifacts(wfArts);
       setLiveWorkflowStatus(wfDetail.workflow.status);
       setLiveNodeStates(buildNodeStateMap(wfDetail));
       setCost(wfCost);
@@ -127,14 +170,17 @@ export default function App() {
   useEffect(() => {
     if (!activeWorkflowId) {
       setDetail(null);
+      setArtifacts([]);
       setCost(null);
       setTrace(null);
       setLiveNodeStates({});
       setLiveWorkflowStatus(null);
+      setRevisionEvents([]);
       setSseState("idle");
       return;
     }
     setSelectedNodeId(null);
+    setRevisionEvents([]);
     void refreshActiveWorkflow(activeWorkflowId);
   }, [activeWorkflowId, refreshActiveWorkflow]);
 
@@ -159,7 +205,7 @@ export default function App() {
     };
   }, []);
 
-  // 订阅实时 SSE（先收快照再收增量，带断线指数退避重连与突发事件刷新合并）
+  // 订阅实时 SSE（含 Critic–Revise node_revision_requested 事件）
   useEffect(() => {
     if (!activeWorkflowId) return;
     const unsubscribe = subscribeWorkflowEvents({
@@ -170,10 +216,46 @@ export default function App() {
           if (ev.status) {
             setLiveWorkflowStatus(ev.status as WorkflowStatus);
           }
-          if (ev.status === "COMPLETED" || ev.status === "FAILED") {
+          if (ev.status === "COMPLETED" || ev.status === "FAILED" || ev.status === "CANCELLED") {
             scheduleRefreshActiveWorkflow(activeWorkflowId, 80);
             void refreshSidebar();
           }
+          return;
+        }
+        if (ev.type === "node_revision_requested" && ev.target_node) {
+          setRevisionEvents((prev) => [
+            {
+              from_node: ev.from_node || "reviewer",
+              target_node: ev.target_node!,
+              revision_round: ev.revision_round ?? 1,
+              max_revisions: ev.max_revisions,
+              issues_count: ev.issues_count,
+              summary: ev.summary,
+              escalated_to_approval: ev.escalated_to_approval,
+              ts: new Date().toLocaleTimeString(),
+            },
+            ...prev.slice(0, 9),
+          ]);
+          setLiveNodeStates((prev) => {
+            const target = ev.target_node!;
+            const existing = prev[target] ?? {
+              node_id: target,
+              status: "PENDING" as const,
+              attempt: 1,
+              revision_round: 0,
+              latest_task_id: null,
+              answer: null,
+            };
+            return {
+              ...prev,
+              [target]: {
+                ...existing,
+                status: ev.escalated_to_approval ? "WAITING_APPROVAL" : "PENDING",
+                revision_round: ev.revision_round ?? (existing.revision_round ?? 0) + 1,
+              },
+            };
+          });
+          scheduleRefreshActiveWorkflow(activeWorkflowId, 120);
           return;
         }
         if (ev.node_id) {
@@ -183,6 +265,7 @@ export default function App() {
               node_id: nodeId,
               status: "UNSCHEDULED" as const,
               attempt: 0,
+              revision_round: 0,
               latest_task_id: null,
               answer: null,
             };
@@ -244,7 +327,28 @@ export default function App() {
     [detail, selectedNodeId]
   );
 
+  const activeWorkflowMeta = (detail?.workflow.metadata ?? {}) as Record<string, unknown>;
+  const activeBrandId =
+    (typeof activeWorkflowMeta.brand_id === "string" && activeWorkflowMeta.brand_id) ||
+    detail?.workflow.brand_id ||
+    null;
+  const activeChannels = Array.isArray(activeWorkflowMeta.channels)
+    ? activeWorkflowMeta.channels.map((c) => String(c))
+    : null;
+
+  const pendingCandidateCount = useMemo(
+    () => brands.reduce((acc, b) => acc + (b.candidate_memories || 0), 0),
+    [brands]
+  );
+
   const currentStatus = liveWorkflowStatus ?? detail?.workflow.status ?? "PLANNING";
+
+  const handleSaveApiKey = (e: FormEvent) => {
+    e.preventDefault();
+    setStoredApiKey(apiKeyDraft);
+    setAuthModalOpen(false);
+    void refreshSidebar();
+  };
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
@@ -256,15 +360,15 @@ export default function App() {
           </div>
           <div>
             <h1 className="text-sm font-semibold tracking-tight text-slate-100">
-              Agent Platform Workbench
+              Agent Platform · ad_studio Workbench
             </h1>
             <p className="text-[11px] text-slate-500">
-              DAG Multi-Agent Orchestrator · HITL · Budget Gate · Trace
+              多 Agent 广告投放与合规编排 · L2 黑板 · L3/L4 品牌记忆 · 引擎级 HITL 与合规硬门禁
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           <div
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] ${
               healthy
@@ -282,10 +386,47 @@ export default function App() {
             {healthy ? "API OK" : healthy === false ? "API Offline" : "Checking"}
           </div>
 
+          {authState?.auth_enabled && (
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                authState.authenticated
+                  ? "border-slate-700 bg-slate-900 text-slate-300 hover:text-slate-100"
+                  : "border-rose-500/50 bg-rose-500/15 text-rose-200"
+              }`}
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              {authState.authenticated
+                ? authState.principal?.tenant_id || "已认证"
+                : "输入 API Key"}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setTab("memory")}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              tab === "memory"
+                ? "border-indigo-500/60 bg-indigo-500/15 text-indigo-200"
+                : pendingCandidateCount > 0
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
+                  : "border-slate-800 bg-slate-900 text-slate-300 hover:text-slate-100"
+            }`}
+          >
+            <Database className="h-3.5 w-3.5" />
+            品牌记忆
+            {pendingCandidateCount > 0 && (
+              <span className="num-tabular font-mono text-[11px] text-amber-300">
+                (待审 {pendingCandidateCount})
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => setTab("approvals")}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               approvals.length > 0
                 ? "border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
                 : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
@@ -298,7 +439,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setComposerOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-500"
           >
             <Plus className="h-3.5 w-3.5" />
             新建 Workflow
@@ -308,23 +449,45 @@ export default function App() {
 
       {/* 主体三栏 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* 左栏：Workflow 列表 */}
+        {/* 左栏：Workflow 列表 + 领域筛选 */}
         <aside className="flex w-72 shrink-0 flex-col border-r border-slate-800/90 bg-slate-950/70">
-          <div className="flex items-center justify-between border-b border-slate-800/80 px-3.5 py-2.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              最近 Workflows ({workflows.length})
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                void refreshSidebar();
-                if (activeWorkflowId) void refreshActiveWorkflow(activeWorkflowId);
-              }}
-              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-              title="刷新列表"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            </button>
+          <div className="space-y-2 border-b border-slate-800/80 px-3 py-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-300">
+                工作流记录 ({workflows.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void refreshSidebar();
+                  if (activeWorkflowId) void refreshActiveWorkflow(activeWorkflowId);
+                }}
+                className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
+                title="刷新列表"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 rounded-lg border border-slate-800 bg-slate-900/70 p-0.5 text-[11px]">
+              {[
+                { id: "all", label: "全部" },
+                { id: "ad_studio", label: "ad_studio" },
+                { id: "general", label: "general" },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDomainFilter(opt.id)}
+                  className={`rounded-md py-1 font-medium transition-colors ${
+                    domainFilter === opt.id
+                      ? "bg-slate-800 text-slate-100"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
@@ -339,24 +502,28 @@ export default function App() {
                   <button
                     key={wf.id}
                     type="button"
-                    onClick={() => setActiveWorkflowId(wf.id)}
-                    className={`w-full rounded-xl border p-3 text-left transition ${
+                    onClick={() => {
+                      setActiveWorkflowId(wf.id);
+                      if (tab === "memory") setTab("dag");
+                    }}
+                    className={`w-full rounded-xl border p-3 text-left transition-colors ${
                       isActive
                         ? "border-indigo-500/60 bg-indigo-500/10"
                         : "border-slate-800/80 bg-slate-900/50 hover:border-slate-700 hover:bg-slate-900"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[10px] text-slate-500">
-                        {wf.id.slice(0, 8)}
+                      <span className="font-mono text-[10px] text-slate-400">
+                        {wf.domain || "general"}
+                        {wf.brand_id ? ` · ${wf.brand_id}` : ""}
                       </span>
                       <StatusBadge status={wf.status} compact />
                     </div>
                     <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-200">
                       {wf.goal}
                     </p>
-                    <div className="mt-2 flex items-center justify-between font-mono text-[10px] text-slate-500">
-                      <span>{wf.created_at}</span>
+                    <div className="num-tabular mt-2 flex items-center justify-between font-mono text-[10px] text-slate-500">
+                      <span>{wf.created_at.slice(0, 16)}</span>
                       <span>
                         {wf.budget_usd !== null ? `预算 ${formatUsd(wf.budget_usd)}` : "无限预算"}
                       </span>
@@ -370,17 +537,34 @@ export default function App() {
 
         {/* 中栏：主视图 */}
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden p-4">
-          {detail ? (
+          {tab === "memory" ? (
+            <BrandMemoryPanel
+              brands={brands}
+              initialBrandId={activeBrandId}
+              onBrandsChanged={() => {
+                void refreshSidebar();
+              }}
+            />
+          ) : detail ? (
             <>
               {/* Workflow 摘要条 */}
               <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800/90 bg-slate-900/60 px-4 py-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusBadge status={currentStatus} />
-                    <span className="font-mono text-xs text-slate-500">
-                      {detail.workflow.id}
+                    <span className="font-mono text-xs text-indigo-300">
+                      {detail.workflow.domain || "general"}
+                      {detail.workflow.playbook_id ? ` / ${detail.workflow.playbook_id}` : ""}
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                    {activeBrandId && (
+                      <span className="font-mono text-xs text-emerald-300">
+                        brand:{activeBrandId}
+                      </span>
+                    )}
+                    <span className="font-mono text-xs text-slate-500">
+                      {detail.workflow.id.slice(0, 12)}
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-400">
                       {sseState === "live" ? (
                         <>
                           <Wifi className="h-3 w-3 text-emerald-400" />
@@ -409,13 +593,13 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-4 font-mono text-xs">
+                <div className="num-tabular flex shrink-0 items-center gap-4 font-mono text-xs">
                   <div>
-                    <div className="text-[10px] text-slate-500">总耗时</div>
+                    <div className="text-[11px] text-slate-500">总耗时</div>
                     <div className="text-slate-200">{formatMs(trace?.duration_ms)}</div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-slate-500">已花 / 预算</div>
+                    <div className="text-[11px] text-slate-500">已花 / 预算</div>
                     <div className="text-emerald-300">
                       {formatUsd(cost?.cost_usd)} /{" "}
                       {cost?.budget_usd !== null && cost?.budget_usd !== undefined
@@ -426,17 +610,42 @@ export default function App() {
                 </div>
               </div>
 
+              {/* 实时 Critic–Revise 审校打回提示条 */}
+              {revisionEvents.length > 0 && (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-950/20 px-3.5 py-2 text-xs text-amber-200">
+                  <div className="flex items-center gap-2">
+                    <RotateCcw className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    <span>
+                      审校返修触发：<strong>{revisionEvents[0].from_node}</strong> →{" "}
+                      <strong>{revisionEvents[0].target_node}</strong>（第{" "}
+                      {revisionEvents[0].revision_round} 轮
+                      {revisionEvents[0].issues_count ? `，${revisionEvents[0].issues_count} 项问题` : ""}
+                      {revisionEvents[0].escalated_to_approval ? "，已升格人工裁决" : ""}）
+                    </span>
+                  </div>
+                  <span className="font-mono text-[11px] text-amber-300/80">
+                    {revisionEvents[0].ts}
+                  </span>
+                </div>
+              )}
+
               {/* 视图切换标签 */}
-              <div className="mb-3 flex items-center gap-1.5">
+              <div className="mb-3 flex flex-wrap items-center gap-1.5">
                 {(
                   [
                     { id: "dag", label: "DAG 拓扑视图", icon: GitBranch },
+                    {
+                      id: "artifacts",
+                      label: `黑板产物 & 合规 (${artifacts.length})`,
+                      icon: Layers,
+                    },
                     { id: "trace", label: "Trace 瀑布流 & 成本", icon: Activity },
                     {
                       id: "approvals",
-                      label: `HITL 审批队列 (${approvals.length})`,
+                      label: `HITL 审批 (${approvals.length})`,
                       icon: ShieldAlert,
                     },
+                    { id: "memory", label: "品牌记忆 & 规则", icon: Database },
                     { id: "output", label: "最终产出", icon: FileText },
                   ] as const
                 ).map(({ id, label, icon: Icon }) => (
@@ -444,7 +653,7 @@ export default function App() {
                     key={id}
                     type="button"
                     onClick={() => setTab(id)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                       tab === id
                         ? "border-indigo-500/60 bg-indigo-500/15 text-indigo-200"
                         : "border-slate-800 bg-slate-900/50 text-slate-400 hover:border-slate-700 hover:text-slate-200"
@@ -467,6 +676,13 @@ export default function App() {
                     selectedNodeId={selectedNodeId}
                     pendingApprovalNodes={pendingApprovalNodes}
                     onSelectNode={setSelectedNodeId}
+                  />
+                )}
+                {tab === "artifacts" && (
+                  <ArtifactsPanel
+                    artifacts={artifacts}
+                    brandId={activeBrandId}
+                    channels={activeChannels}
                   />
                 )}
                 {tab === "trace" && (
@@ -510,20 +726,30 @@ export default function App() {
           ) : (
             <div className="flex h-full flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800 bg-slate-900/30 p-8 text-center">
               <GitBranch className="mb-3 h-10 w-10 text-slate-700" />
-              <p className="text-sm font-medium text-slate-300">
-                选择一个 Workflow，或提交新的多 Agent 目标
+              <p className="text-sm font-medium text-slate-200">
+                选择一个工作流，或新建广告投放策划与合规任务
               </p>
-              <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
-                支持实时 DAG 拓扑与关键路径高亮、SSE 快照+增量推送、HITL 人工审批介入、节点级步骤与工具回读查看，以及 90% 预算闸门监控。
+              <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
+                内置 ad_studio 行业 Playbook（竞品实网检索 ∥ 预算测算 → 创意包 ⇄ 广告法确定性合规闭环 → HITL 审批投放）、L2 共享黑板 Diff 与 L3/L4 品牌长期记忆管理。
               </p>
-              <button
-                type="button"
-                onClick={() => setComposerOpen(true)}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                新建 Workflow
-              </button>
+              <div className="mt-4 flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setComposerOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-indigo-500"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  新建 Workflow
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab("memory")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-600"
+                >
+                  <Database className="h-3.5 w-3.5" />
+                  管理品牌记忆与红线
+                </button>
+              </div>
             </div>
           )}
         </main>
@@ -545,6 +771,7 @@ export default function App() {
 
       <WorkflowComposer
         open={composerOpen}
+        brands={brands}
         onClose={() => setComposerOpen(false)}
         onCreated={(wfId) => {
           setActiveWorkflowId(wfId);
@@ -552,6 +779,48 @@ export default function App() {
           void refreshSidebar();
         }}
       />
+
+      {/* 可选 API Key 鉴权弹窗（仅在后端配置 API_AUTH_KEYS 时展示） */}
+      {authModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleSaveApiKey}
+            className="w-full max-w-md space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl"
+          >
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <KeyRound className="h-4 w-4 text-indigo-400" />
+              工作台 API Key 鉴权
+            </div>
+            <p className="text-xs leading-relaxed text-slate-400">
+              服务端已启用租户鉴权（API_AUTH_KEYS）。请输入授权 Key（仅存于当前浏览器会话 sessionStorage）。
+            </p>
+            <input
+              type="password"
+              value={apiKeyDraft}
+              onChange={(e) => setApiKeyDraft(e.target.value)}
+              placeholder="输入 X-API-Key..."
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:border-indigo-400 focus:outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              {authState?.authenticated && (
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(false)}
+                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                >
+                  关闭
+                </button>
+              )}
+              <button
+                type="submit"
+                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-500"
+              >
+                确认并连接
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
