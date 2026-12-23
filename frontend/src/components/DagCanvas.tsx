@@ -1,109 +1,237 @@
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Background,
+  BackgroundVariant,
   Controls,
   Handle,
   MiniMap,
   Position,
   ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
   type NodeProps,
   type NodeTypes,
 } from "@xyflow/react";
-import { Flame, ShieldAlert } from "lucide-react";
+import {
+  ArrowDownUp,
+  ArrowLeftRight,
+  Flame,
+  Info,
+  Maximize2,
+  Minimize2,
+  Rows3,
+  ShieldAlert,
+} from "lucide-react";
 import type {
   MergedNodeState,
   TraceNodeSummary,
   WorkflowDag,
 } from "../types/api";
-import { buildDagFlowElements, type AgentNodeData } from "../utils/dagLayout";
-import { RoleBadge, StatusBadge, formatMs, formatTokens } from "./StatusBadge";
+import {
+  buildDagFlowElements,
+  type AgentNodeData,
+  type DagDensity,
+  type DagDirection,
+} from "../utils/dagLayout";
+import { getRoleMeta, RoleBadge, StatusBadge, formatMs, formatTokens } from "./StatusBadge";
 
 function AgentDagNode({ data }: NodeProps) {
-  const { spec, state, trace, isCritical, isSelected, hasPendingApproval } =
-    data as AgentNodeData;
+  const {
+    spec,
+    state,
+    trace,
+    isCritical,
+    isSelected,
+    isDimmed,
+    isChainHighlighted,
+    hasPendingApproval,
+    density,
+    direction,
+  } = data as AgentNodeData;
 
-  const borderClass = isSelected
-    ? "border-indigo-400 ring-2 ring-indigo-500/35 shadow-lg shadow-indigo-950/60"
-    : hasPendingApproval || state.status === "WAITING_APPROVAL"
-      ? "border-amber-400/75 ring-1 ring-amber-400/30"
+  const isRunning = state.status === "RUNNING";
+  const isWaitingApproval = hasPendingApproval || state.status === "WAITING_APPROVAL";
+  const isError = state.status === "FAILED" || state.status === "BUDGET_EXCEEDED";
+  const roleMeta = getRoleMeta(spec.agent_type);
+  const RoleIcon = roleMeta.icon;
+
+  const borderColor = isSelected
+    ? "var(--accent)"
+    : isWaitingApproval
+      ? "var(--warn)"
       : isCritical
-        ? "border-amber-500/60"
-        : state.status === "FAILED" || state.status === "BUDGET_EXCEEDED"
-          ? "border-rose-500/60"
-          : state.status === "COMPLETED"
-            ? "border-emerald-500/40"
-            : "border-slate-700/80";
+        ? "var(--warn-border)"
+        : isError
+          ? "var(--danger-border)"
+          : isChainHighlighted
+            ? "var(--accent-border)"
+            : state.status === "COMPLETED"
+              ? "var(--success-border)"
+              : "var(--border-default)";
+
+  const shadow = isSelected
+    ? "0 0 0 3px var(--accent-soft), var(--shadow-md)"
+    : isWaitingApproval
+      ? "0 0 0 2px var(--warn-soft), var(--shadow-sm)"
+      : "var(--shadow-sm)";
+
+  const targetPos = direction === "LR" ? Position.Left : Position.Top;
+  const sourcePos = direction === "LR" ? Position.Right : Position.Bottom;
+  const isCompact = density === "compact";
 
   return (
     <div
-      className={`w-[250px] rounded-xl border bg-slate-900/95 px-3.5 py-3 text-left transition-colors hover:border-slate-500 ${borderClass}`}
+      className={`group relative overflow-hidden rounded-xl border text-left transition-all duration-150 ${
+        isCompact ? "w-[236px] px-3 py-2.5" : "w-[292px] px-3.5 py-3"
+      }`}
+      style={{
+        backgroundColor: "var(--bg-surface)",
+        borderColor,
+        boxShadow: shadow,
+        opacity: isDimmed ? 0.28 : 1,
+      }}
     >
       <Handle
         type="target"
-        position={Position.Left}
-        className="!h-2.5 !w-2.5 !border-slate-900 !bg-slate-500"
+        position={targetPos}
+        className="!h-2.5 !w-2.5 !border-2 transition-transform group-hover:scale-125"
+        style={{
+          backgroundColor: "var(--text-muted)",
+          borderColor: "var(--bg-surface)",
+        }}
       />
 
+      {/* Top row: Role icon + node ID + status */}
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate font-mono text-xs font-semibold text-slate-100">
-          {spec.id}
-        </span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border"
+            style={{
+              backgroundColor: roleMeta.bg,
+              borderColor: roleMeta.border,
+              color: roleMeta.text,
+            }}
+          >
+            <RoleIcon className="h-3.5 w-3.5" />
+          </span>
+          <span
+            className="truncate font-mono text-xs font-semibold tracking-tight"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {spec.id}
+          </span>
+        </div>
         <StatusBadge status={state.status} compact />
       </div>
 
-      <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-slate-400">
-        {spec.description}
-      </p>
+      {/* Description (detailed mode) */}
+      {!isCompact && (
+        <p
+          className="mt-2 line-clamp-2 text-[11px] leading-relaxed"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          {spec.description}
+        </p>
+      )}
 
-      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-800/90 pt-2">
-        <div className="flex items-center gap-1.5">
-          <RoleBadge role={spec.agent_type} />
+      {/* Footer telemetry row */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-1.5 ${
+          isCompact ? "mt-2 pt-1.5" : "mt-2.5 pt-2"
+        } border-t`}
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
+        <div className="flex items-center gap-1">
+          <RoleBadge role={spec.agent_type} showIcon={false} />
           {(state.revision_round ?? 0) > 0 && (
             <span
               title="Critic-Revise 修订轮次"
-              className="num-tabular rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-200"
+              className="num-tabular rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium"
+              style={{
+                backgroundColor: "var(--warn-soft)",
+                borderColor: "var(--warn-border)",
+                color: "var(--warn-text)",
+              }}
             >
               R{state.revision_round}
             </span>
           )}
           {state.attempt > 1 && (
-            <span className="num-tabular rounded bg-slate-700/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
+            <span
+              className="num-tabular rounded border px-1.5 py-0.5 font-mono text-[10px]"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-secondary)",
+              }}
+            >
               #{state.attempt}
             </span>
           )}
           {(spec.requires_approval || hasPendingApproval) && (
             <span
-              title="需人工审批"
-              className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300"
+              title="需人工审批 (HITL)"
+              className="inline-flex items-center gap-0.5 rounded border px-1 py-0.5 text-[10px] font-medium"
+              style={{
+                backgroundColor: "var(--warn-soft)",
+                borderColor: "var(--warn-border)",
+                color: "var(--warn-text)",
+              }}
             >
-              <ShieldAlert className="h-3 w-3" />
+              <ShieldAlert className="h-2.5 w-2.5" />
               HITL
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-2 font-mono text-[10px] text-slate-400">
+        <div
+          className="num-tabular flex items-center gap-1.5 font-mono text-[10px]"
+          style={{ color: "var(--text-muted)" }}
+        >
           {isCritical && (
-            <span
-              title="关键路径节点"
-              className="inline-flex items-center gap-0.5 text-amber-400"
-            >
+            <span title="关键路径节点" style={{ color: "var(--warn)" }}>
               <Flame className="h-3 w-3" />
             </span>
           )}
-          {trace && (
+          {trace ? (
             <>
               <span>{formatMs(trace.duration_ms)}</span>
-              <span>{formatTokens(trace.input_tokens + trace.output_tokens)} tok</span>
+              <span>{formatTokens(trace.input_tokens + trace.output_tokens)}t</span>
             </>
+          ) : (
+            <span>—</span>
           )}
         </div>
       </div>
 
+      {/* Subtle bottom progress shimmer while actively running */}
+      {isRunning && (
+        <div
+          className="running-shimmer absolute bottom-0 left-0 right-0 h-[2px] overflow-hidden"
+          style={{ backgroundColor: "var(--info-soft)" }}
+        />
+      )}
+
       <Handle
         type="source"
-        position={Position.Right}
-        className="!h-2.5 !w-2.5 !border-slate-900 !bg-indigo-400"
+        position={sourcePos}
+        className="!h-2.5 !w-2.5 !border-2 transition-transform group-hover:scale-125"
+        style={{
+          backgroundColor: "var(--accent)",
+          borderColor: "var(--bg-surface)",
+        }}
+      />
+      <Handle
+        id="revise-source"
+        type="source"
+        position={direction === "LR" ? Position.Bottom : Position.Right}
+        className="!h-2 !w-2 !border-0 !opacity-0"
+      />
+      <Handle
+        id="revise-target"
+        type="target"
+        position={direction === "LR" ? Position.Bottom : Position.Right}
+        className="!h-2 !w-2 !border-0 !opacity-0"
       />
     </div>
   );
@@ -123,7 +251,7 @@ interface DagCanvasProps {
   onSelectNode: (nodeId: string) => void;
 }
 
-export function DagCanvas({
+function DagCanvasInner({
   dag,
   nodeStates,
   traceByNode,
@@ -132,6 +260,13 @@ export function DagCanvas({
   pendingApprovalNodes,
   onSelectNode,
 }: DagCanvasProps) {
+  const { fitView } = useReactFlow();
+  const [direction, setDirection] = useState<DagDirection>("LR");
+  const [density, setDensity] = useState<DagDensity>("detailed");
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [criticalOnly, setCriticalOnly] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(false);
+
   const { nodes, edges } = useMemo(
     () =>
       buildDagFlowElements(
@@ -140,70 +275,232 @@ export function DagCanvas({
         traceByNode,
         criticalPath,
         selectedNodeId,
-        pendingApprovalNodes
+        pendingApprovalNodes,
+        {
+          direction,
+          density,
+          hoveredNodeId,
+          highlightCriticalOnly: criticalOnly,
+        }
       ),
-    [dag, nodeStates, traceByNode, criticalPath, selectedNodeId, pendingApprovalNodes]
+    [
+      dag,
+      nodeStates,
+      traceByNode,
+      criticalPath,
+      selectedNodeId,
+      pendingApprovalNodes,
+      direction,
+      density,
+      hoveredNodeId,
+      criticalOnly,
+    ]
   );
+
+  // Re-fit smoothly when layout orientation or node density changes
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      void fitView({ padding: 0.22, duration: 280 });
+    }, 40);
+    return () => window.clearTimeout(t);
+  }, [direction, density, dag, fitView]);
+
+  const handleFit = useCallback(() => {
+    void fitView({ padding: 0.22, duration: 260 });
+  }, [fitView]);
 
   if (!dag || dag.nodes.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/60 text-sm text-slate-400">
-        当前 Workflow 尚无 DAG 节点（可能仍在规划中或为空图）
+      <div
+        className="flex h-full flex-col items-center justify-center rounded-2xl border border-dashed p-8 text-center"
+        style={{
+          borderColor: "var(--border-default)",
+          backgroundColor: "var(--bg-surface)",
+          color: "var(--text-muted)",
+        }}
+      >
+        <p className="text-sm font-medium" style={{ color: "var(--text-secondary)" }}>
+          当前工作流尚无 DAG 节点
+        </p>
+        <p className="mt-1 text-xs">任务可能仍在规划中，完成后拓扑图会自动刷新。</p>
       </div>
     );
   }
 
   return (
-    <div className="relative h-full w-full overflow-hidden rounded-xl border border-slate-800/90 bg-[#090e1a]">
+    <div
+      className="relative h-full w-full overflow-hidden rounded-2xl border"
+      style={{
+        borderColor: "var(--border-default)",
+        backgroundColor: "var(--bg-dag)",
+        boxShadow: "var(--shadow-sm)",
+      }}
+    >
       <ReactFlow
         nodes={nodes}
         edges={edges}
         nodeTypes={NODE_TYPES}
         onNodeClick={(_, node) => onSelectNode(node.id)}
+        onNodeMouseEnter={(_, node) => setHoveredNodeId(node.id)}
+        onNodeMouseLeave={() => setHoveredNodeId(null)}
+        onPaneClick={() => setHoveredNodeId(null)}
         fitView
-        fitViewOptions={{ padding: 0.2 }}
-        minZoom={0.35}
-        maxZoom={1.5}
+        fitViewOptions={{ padding: 0.24 }}
+        minZoom={0.3}
+        maxZoom={1.6}
         proOptions={{ hideAttribution: true }}
       >
-        <Background color="#1e293b" gap={22} size={1} />
-        <Controls position="bottom-left" />
+        <Background
+          variant={BackgroundVariant.Dots}
+          color="var(--dag-dot)"
+          gap={20}
+          size={1.25}
+        />
+        <Controls position="bottom-left" showInteractive={false} />
         <MiniMap
           position="bottom-right"
           pannable
           zoomable
+          nodeStrokeWidth={2}
+          nodeStrokeColor="transparent"
           nodeColor={(n) => {
             const st = (n.data as AgentNodeData)?.state?.status;
-            if (st === "COMPLETED") return "#10b981";
-            if (st === "RUNNING") return "#6366f1";
-            if (st === "WAITING_APPROVAL") return "#f59e0b";
-            if (st === "FAILED" || st === "BUDGET_EXCEEDED") return "#f43f5e";
-            return "#475569";
+            if (st === "COMPLETED") return "#3cb87e";
+            if (st === "RUNNING") return "#4ba3c3";
+            if (st === "WAITING_APPROVAL") return "#e0a03a";
+            if (st === "FAILED" || st === "BUDGET_EXCEEDED") return "#e06055";
+            return "#8a8275";
           }}
-          maskColor="rgba(2, 6, 23, 0.75)"
-          style={{ backgroundColor: "#0f172a", border: "1px solid #1e293b" }}
+          maskColor="var(--minimap-mask)"
+          style={{
+            width: 152,
+            height: 96,
+            backgroundColor: "var(--minimap-bg)",
+            border: "1px solid var(--border-default)",
+          }}
         />
       </ReactFlow>
 
-      <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-3 rounded-lg border border-slate-800 bg-slate-950/85 px-3 py-1.5 text-[11px] text-slate-400 backdrop-blur">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full bg-amber-400" />
-          关键路径
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full bg-indigo-400" />
-          执行中
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full bg-emerald-400" />
-          已完成
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block w-3 border-t border-dashed border-amber-400" />
-          审校返修边
-        </span>
-        <span className="text-slate-500">点击节点查看工具调用步骤</span>
+      {/* Single non-overlapping overlay header row: collapsible legend + floating toolbar */}
+      <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-wrap items-start justify-between gap-2">
+        <div className="pointer-events-auto">
+          {legendOpen ? (
+            <div
+              className="surface-glass flex flex-wrap items-center gap-3 rounded-xl px-3 py-1.5 text-[11px] shadow-md"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: "var(--warn)" }} />
+                关键路径
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: "var(--info)" }} />
+                执行中
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: "var(--success)" }} />
+                已完成
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="inline-block w-3 border-t border-dashed"
+                  style={{ borderColor: "var(--warn)" }}
+                />
+                返修边
+              </span>
+              <span className="hidden md:inline" style={{ color: "var(--text-muted)" }}>
+                悬停高亮上下游 · 点击查看轨迹
+              </span>
+              <button
+                type="button"
+                onClick={() => setLegendOpen(false)}
+                className="btn-ghost rounded p-0.5"
+                title="收起图例"
+                aria-label="收起图例"
+              >
+                <Minimize2 className="h-3 w-3" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setLegendOpen(true)}
+              className="surface-glass btn-ghost inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium shadow-md"
+            >
+              <Info className="h-3.5 w-3.5" />
+              图例
+            </button>
+          )}
+        </div>
+
+        <div className="surface-glass pointer-events-auto flex items-center gap-1 rounded-xl p-1 shadow-md">
+          <button
+            type="button"
+            onClick={() => setDirection((d) => (d === "LR" ? "TB" : "LR"))}
+            className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium"
+            title={direction === "LR" ? "切换为纵向布局 (TB)" : "切换为横向布局 (LR)"}
+          >
+            {direction === "LR" ? (
+              <>
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+                横向
+              </>
+            ) : (
+              <>
+                <ArrowDownUp className="h-3.5 w-3.5" />
+                纵向
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDensity((d) => (d === "detailed" ? "compact" : "detailed"))}
+            className="btn-ghost inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium"
+            title="切换节点信息密度"
+          >
+            <Rows3 className="h-3.5 w-3.5" />
+            {density === "detailed" ? "详细" : "精简"}
+          </button>
+
+          {criticalPath.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCriticalOnly((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors"
+              style={{
+                backgroundColor: criticalOnly ? "var(--warn-soft)" : "transparent",
+                borderColor: criticalOnly ? "var(--warn-border)" : "transparent",
+                color: criticalOnly ? "var(--warn-text)" : "var(--text-secondary)",
+              }}
+              title="仅高亮关键路径"
+            >
+              <Flame className="h-3.5 w-3.5" />
+              关键路径
+            </button>
+          )}
+
+          <div className="mx-0.5 h-4 w-px" style={{ backgroundColor: "var(--border-subtle)" }} />
+
+          <button
+            type="button"
+            onClick={handleFit}
+            className="btn-ghost rounded-lg p-1.5"
+            title="自适应居中画布"
+            aria-label="自适应居中画布"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
     </div>
+  );
+}
+
+export function DagCanvas(props: DagCanvasProps) {
+  return (
+    <ReactFlowProvider>
+      <DagCanvasInner {...props} />
+    </ReactFlowProvider>
   );
 }

@@ -1,96 +1,288 @@
+import {
+  BarChart3,
+  Globe2,
+  PenTool,
+  Rocket,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  TrendingUp,
+} from "lucide-react";
+import type { ComponentType } from "react";
 import type { AgentRole, TaskStatus, WorkflowStatus } from "../types/api";
 
 type AnyStatus = WorkflowStatus | TaskStatus | "UNSCHEDULED" | string;
 
-const STATUS_STYLES: Record<string, { bg: string; text: string; dot: string; label: string }> = {
+interface StatusMeta {
+  bg: string;
+  border: string;
+  text: string;
+  dot: string;
+  pulse?: boolean;
+  label: string;
+}
+
+const STATUS_META: Record<string, StatusMeta> = {
   PLANNING: {
-    bg: "bg-sky-500/15 border-sky-500/30",
-    text: "text-sky-300",
-    dot: "bg-sky-400 animate-pulse",
-    label: "PLANNING",
+    bg: "var(--info-soft)",
+    border: "var(--info-border)",
+    text: "var(--info-text)",
+    dot: "var(--info)",
+    pulse: true,
+    label: "规划中",
   },
   PENDING: {
-    bg: "bg-slate-500/15 border-slate-500/30",
-    text: "text-slate-300",
-    dot: "bg-slate-400",
-    label: "PENDING",
+    bg: "var(--bg-elevated)",
+    border: "var(--border-default)",
+    text: "var(--text-secondary)",
+    dot: "var(--text-muted)",
+    label: "待派发",
   },
   UNSCHEDULED: {
-    bg: "bg-slate-800/70 border-slate-700/60",
-    text: "text-slate-400",
-    dot: "bg-slate-500",
-    label: "QUEUED",
+    bg: "transparent",
+    border: "var(--border-subtle)",
+    text: "var(--text-muted)",
+    dot: "var(--text-faint)",
+    label: "排队中",
   },
   RUNNING: {
-    bg: "bg-indigo-500/15 border-indigo-400/40",
-    text: "text-indigo-200",
-    dot: "bg-indigo-400 animate-pulse",
-    label: "RUNNING",
+    bg: "var(--info-soft)",
+    border: "var(--info-border)",
+    text: "var(--info-text)",
+    dot: "var(--info)",
+    pulse: true,
+    label: "执行中",
   },
   WAITING_APPROVAL: {
-    bg: "bg-amber-500/15 border-amber-400/45",
-    text: "text-amber-200",
-    dot: "bg-amber-400 animate-pulse",
-    label: "APPROVAL",
+    bg: "var(--warn-soft)",
+    border: "var(--warn-border)",
+    text: "var(--warn-text)",
+    dot: "var(--warn)",
+    pulse: true,
+    label: "待审批",
   },
   COMPLETED: {
-    bg: "bg-emerald-500/15 border-emerald-500/35",
-    text: "text-emerald-300",
-    dot: "bg-emerald-400",
-    label: "COMPLETED",
+    bg: "var(--success-soft)",
+    border: "var(--success-border)",
+    text: "var(--success-text)",
+    dot: "var(--success)",
+    label: "已完成",
   },
   FAILED: {
-    bg: "bg-rose-500/15 border-rose-500/40",
-    text: "text-rose-300",
-    dot: "bg-rose-400",
-    label: "FAILED",
+    bg: "var(--danger-soft)",
+    border: "var(--danger-border)",
+    text: "var(--danger-text)",
+    dot: "var(--danger)",
+    label: "已失败",
   },
   BUDGET_EXCEEDED: {
-    bg: "bg-orange-500/20 border-orange-400/50",
-    text: "text-orange-200",
-    dot: "bg-orange-400",
-    label: "BUDGET_EXCEEDED",
+    bg: "var(--warn-soft)",
+    border: "var(--danger-border)",
+    text: "var(--danger-text)",
+    dot: "var(--danger)",
+    label: "预算超限",
   },
   CANCELLED: {
-    bg: "bg-zinc-600/20 border-zinc-500/40",
-    text: "text-zinc-300",
-    dot: "bg-zinc-400",
-    label: "CANCELLED",
+    bg: "var(--bg-elevated)",
+    border: "var(--border-subtle)",
+    text: "var(--text-muted)",
+    dot: "var(--text-faint)",
+    label: "已取消",
   },
 };
 
-export function StatusBadge({ status, compact = false }: { status: AnyStatus; compact?: boolean }) {
-  const style = STATUS_STYLES[status] ?? STATUS_STYLES.PENDING;
+export function statusColorVar(status: AnyStatus): string {
+  return (STATUS_META[status] ?? STATUS_META.PENDING).dot;
+}
+
+export function StatusBadge({
+  status,
+  compact = false,
+}: {
+  status: AnyStatus;
+  compact?: boolean;
+}) {
+  const meta = STATUS_META[status] ?? STATUS_META.PENDING;
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border font-mono uppercase tracking-wide ${
-        compact ? "px-2 py-0.5 text-[10px]" : "px-2.5 py-0.5 text-[11px]"
-      } ${style.bg} ${style.text}`}
+      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border font-medium leading-none tracking-wide ${
+        compact ? "px-2 py-[3px] text-[10px]" : "px-2.5 py-1 text-[11px]"
+      }`}
+      style={{
+        backgroundColor: meta.bg,
+        borderColor: meta.border,
+        color: meta.text,
+      }}
+      title={status}
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
-      {style.label}
+      <span
+        className={`h-1.5 w-1.5 rounded-full ${meta.pulse ? "animate-pulse-soft" : ""}`}
+        style={{ backgroundColor: meta.dot }}
+      />
+      {meta.label}
     </span>
   );
 }
 
-const ROLE_STYLES: Record<string, string> = {
-  researcher: "bg-cyan-500/15 text-cyan-300 border-cyan-500/30",
-  analyst: "bg-violet-500/15 text-violet-300 border-violet-500/30",
-  writer: "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30",
-  market_intel: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  media_strategist: "bg-teal-500/15 text-teal-300 border-teal-500/30",
-  creative_director: "bg-indigo-500/15 text-indigo-200 border-indigo-500/35",
-  ad_compliance_auditor: "bg-rose-500/15 text-rose-300 border-rose-500/35",
-  campaign_publisher: "bg-amber-500/15 text-amber-200 border-amber-500/35",
+interface RoleMeta {
+  label: string;
+  bg: string;
+  border: string;
+  text: string;
+  icon: ComponentType<{ className?: string }>;
+}
+
+export const ROLE_META: Record<string, RoleMeta> = {
+  market_intel: {
+    label: "竞品情报",
+    bg: "var(--info-soft)",
+    border: "var(--info-border)",
+    text: "var(--info-text)",
+    icon: Globe2,
+  },
+  media_strategist: {
+    label: "媒介预算",
+    bg: "var(--accent-soft)",
+    border: "var(--accent-border)",
+    text: "var(--accent-text)",
+    icon: TrendingUp,
+  },
+  creative_director: {
+    label: "创意总监",
+    bg: "var(--success-soft)",
+    border: "var(--success-border)",
+    text: "var(--success-text)",
+    icon: Sparkles,
+  },
+  ad_compliance_auditor: {
+    label: "合规审校",
+    bg: "var(--danger-soft)",
+    border: "var(--danger-border)",
+    text: "var(--danger-text)",
+    icon: ShieldCheck,
+  },
+  campaign_publisher: {
+    label: "投放发布",
+    bg: "var(--warn-soft)",
+    border: "var(--warn-border)",
+    text: "var(--warn-text)",
+    icon: Rocket,
+  },
+  researcher: {
+    label: "调研员",
+    bg: "var(--info-soft)",
+    border: "var(--info-border)",
+    text: "var(--info-text)",
+    icon: Search,
+  },
+  analyst: {
+    label: "分析师",
+    bg: "var(--accent-soft)",
+    border: "var(--accent-border)",
+    text: "var(--accent-text)",
+    icon: BarChart3,
+  },
+  writer: {
+    label: "撰稿人",
+    bg: "var(--warn-soft)",
+    border: "var(--warn-border)",
+    text: "var(--warn-text)",
+    icon: PenTool,
+  },
 };
 
-export function RoleBadge({ role }: { role?: AgentRole }) {
-  const key = role ?? "researcher";
-  const cls = ROLE_STYLES[key] ?? "bg-slate-700/50 text-slate-300 border-slate-600/50";
+export function getRoleMeta(role?: AgentRole): RoleMeta {
   return (
-    <span className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] ${cls}`}>
-      {key}
+    ROLE_META[role ?? "researcher"] ?? {
+      label: role ?? "agent",
+      bg: "var(--bg-elevated)",
+      border: "var(--border-default)",
+      text: "var(--text-secondary)",
+      icon: Sparkles,
+    }
+  );
+}
+
+export function RoleBadge({
+  role,
+  showIcon = true,
+  codeOnly = false,
+}: {
+  role?: AgentRole;
+  showIcon?: boolean;
+  codeOnly?: boolean;
+}) {
+  const key = role ?? "researcher";
+  const meta = getRoleMeta(key);
+  const Icon = meta.icon;
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-medium"
+      style={{
+        backgroundColor: meta.bg,
+        borderColor: meta.border,
+        color: meta.text,
+      }}
+      title={key}
+    >
+      {showIcon && <Icon className="h-2.5 w-2.5 shrink-0" />}
+      <span className={codeOnly ? "font-mono" : ""}>{codeOnly ? key : meta.label}</span>
     </span>
+  );
+}
+
+/** Clean circular SVG compliance score gauge */
+export function ScoreRing({
+  score,
+  size = 56,
+  strokeWidth = 5,
+}: {
+  score: number;
+  size?: number;
+  strokeWidth?: number;
+}) {
+  const clamped = Math.max(0, Math.min(100, Math.round(score)));
+  const r = (size - strokeWidth) / 2;
+  const circ = 2 * Math.PI * r;
+  const offset = circ * (1 - clamped / 100);
+  const color =
+    clamped >= 90 ? "var(--success)" : clamped >= 65 ? "var(--warn)" : "var(--danger)";
+
+  return (
+    <div
+      className="relative inline-flex shrink-0 items-center justify-center"
+      style={{ width: size, height: size }}
+      aria-label={`合规分 ${clamped}`}
+    >
+      <svg width={size} height={size} className="-rotate-90">
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke="var(--border-default)"
+          strokeWidth={strokeWidth}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke={color}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeDasharray={circ}
+          strokeDashoffset={offset}
+          style={{ transition: "stroke-dashoffset 450ms cubic-bezier(0.22, 1, 0.36, 1)" }}
+        />
+      </svg>
+      <span
+        className="num-tabular absolute font-mono text-sm font-semibold"
+        style={{ color: "var(--text-primary)" }}
+      >
+        {clamped}
+      </span>
+    </div>
   );
 }
 
@@ -111,4 +303,28 @@ export function formatTokens(n: number | null | undefined): string {
   if (n === null || n === undefined) return "0";
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
   return String(n);
+}
+
+export function formatChannelLabel(ch?: string): string {
+  if (ch === "xiaohongshu") return "小红书";
+  if (ch === "douyin") return "抖音";
+  if (ch === "wechat") return "微信视频号";
+  return ch || "通用渠道";
+}
+
+export function channelBadgeStyle(ch?: string) {
+  if (ch === "xiaohongshu") {
+    return { backgroundColor: "var(--xhs-bg)", color: "var(--xhs-text)", borderColor: "var(--xhs-border)" };
+  }
+  if (ch === "douyin") {
+    return { backgroundColor: "var(--dy-bg)", color: "var(--dy-text)", borderColor: "var(--dy-border)" };
+  }
+  if (ch === "wechat") {
+    return { backgroundColor: "var(--wx-bg)", color: "var(--wx-text)", borderColor: "var(--wx-border)" };
+  }
+  return {
+    backgroundColor: "var(--bg-elevated)",
+    color: "var(--text-secondary)",
+    borderColor: "var(--border-default)",
+  };
 }

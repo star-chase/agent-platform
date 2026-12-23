@@ -1,10 +1,182 @@
 @import "tailwindcss";
 @import "@xyflow/react/dist/style.css";
 
+/* ==========================================================================
+   Design Tokens — Studio Dark (default) & Warm Rag Paper Light
+   Deliberately warm neutral surfaces with Mineral Teal, Steel Cyan, Warm Ochre
+   and Terracotta Coral semantics — zero purple/violet neon clichés.
+   ========================================================================== */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #111110;
+  --bg-shell: #161614;
+  --bg-surface: #1c1b18;
+  --bg-elevated: #24231f;
+  --bg-inset: #0e0e0d;
+  --bg-dag: #131311;
+  --bg-glass: rgba(22, 22, 20, 0.84);
+  --bg-overlay: rgba(8, 8, 7, 0.72);
+
+  --border-subtle: rgba(243, 239, 231, 0.08);
+  --border-default: rgba(243, 239, 231, 0.13);
+  --border-strong: rgba(243, 239, 231, 0.24);
+
+  --text-primary: #f2eee6;
+  --text-secondary: #b7b0a4;
+  --text-muted: #847d72;
+  --text-faint: #5e584f;
+
+  --accent: #2db597;
+  --accent-hover: #3bc9a9;
+  --accent-soft: rgba(45, 181, 151, 0.13);
+  --accent-border: rgba(45, 181, 151, 0.36);
+  --accent-text: #6de0c6;
+  --accent-ink: #071e19;
+
+  --info: #4ba3c3;
+  --info-soft: rgba(75, 163, 195, 0.13);
+  --info-border: rgba(75, 163, 195, 0.35);
+  --info-text: #83cbe3;
+
+  --warn: #e0a03a;
+  --warn-soft: rgba(224, 160, 58, 0.13);
+  --warn-border: rgba(224, 160, 58, 0.38);
+  --warn-text: #f0be6a;
+
+  --danger: #e06055;
+  --danger-soft: rgba(224, 96, 85, 0.13);
+  --danger-border: rgba(224, 96, 85, 0.38);
+  --danger-text: #f29289;
+
+  --success: #3cb87e;
+  --success-soft: rgba(60, 184, 126, 0.13);
+  --success-border: rgba(60, 184, 126, 0.35);
+  --success-text: #72dba8;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 8px 24px -8px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.25);
+  --shadow-lg: 0 20px 48px -12px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.32);
+
+  --dag-dot: rgba(242, 238, 230, 0.11);
+  --edge-muted: #3e3c36;
+  --minimap-bg: #181816;
+  --minimap-mask: rgba(14, 14, 13, 0.72);
+  --scroll-thumb: rgba(242, 238, 230, 0.16);
+  --scroll-thumb-hover: rgba(242, 238, 230, 0.3);
+
+  /* Channel brand accents (subtle, editorial) */
+  --xhs-bg: rgba(224, 78, 89, 0.12);
+  --xhs-text: #f28e96;
+  --xhs-border: rgba(224, 78, 89, 0.32);
+  --dy-bg: rgba(75, 163, 195, 0.12);
+  --dy-text: #86cde3;
+  --dy-border: rgba(75, 163, 195, 0.32);
+  --wx-bg: rgba(60, 184, 126, 0.12);
+  --wx-text: #76dba9;
+  --wx-border: rgba(60, 184, 126, 0.32);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #f5f2ec;
+  --bg-shell: #eee9df;
+  --bg-surface: #fcfaf6;
+  --bg-elevated: #f1ece3;
+  --bg-inset: #eae4da;
+  --bg-dag: #f0ece4;
+  --bg-glass: rgba(252, 250, 246, 0.88);
+  --bg-overlay: rgba(28, 25, 21, 0.42);
+
+  --border-subtle: rgba(28, 25, 21, 0.08);
+  --border-default: rgba(28, 25, 21, 0.13);
+  --border-strong: rgba(28, 25, 21, 0.24);
+
+  --text-primary: #1c1915;
+  --text-secondary: #524b42;
+  --text-muted: #787064;
+  --text-faint: #9e9689;
+
+  --accent: #0f7662;
+  --accent-hover: #0b5d4d;
+  --accent-soft: rgba(15, 118, 98, 0.10);
+  --accent-border: rgba(15, 118, 98, 0.32);
+  --accent-text: #0b5d4d;
+  --accent-ink: #fcfaf6;
+
+  --info: #1d6f8a;
+  --info-soft: rgba(29, 111, 138, 0.10);
+  --info-border: rgba(29, 111, 138, 0.30);
+  --info-text: #165970;
+
+  --warn: #b36610;
+  --warn-soft: rgba(179, 102, 16, 0.11);
+  --warn-border: rgba(179, 102, 16, 0.32);
+  --warn-text: #8f4f08;
+
+  --danger: #bf392e;
+  --danger-soft: rgba(191, 57, 46, 0.10);
+  --danger-border: rgba(191, 57, 46, 0.30);
+  --danger-text: #9e2920;
+
+  --success: #16794d;
+  --success-soft: rgba(22, 121, 77, 0.10);
+  --success-border: rgba(22, 121, 77, 0.30);
+  --success-text: #12613d;
+
+  --shadow-sm: 0 1px 2px rgba(28, 25, 21, 0.06);
+  --shadow-md: 0 10px 26px -10px rgba(28, 25, 21, 0.14), 0 2px 6px rgba(28, 25, 21, 0.05);
+  --shadow-lg: 0 24px 52px -16px rgba(28, 25, 21, 0.22), 0 4px 12px rgba(28, 25, 21, 0.07);
+
+  --dag-dot: rgba(28, 25, 21, 0.12);
+  --edge-muted: #b8b0a3;
+  --minimap-bg: #f6f3ed;
+  --minimap-mask: rgba(238, 233, 223, 0.72);
+  --scroll-thumb: rgba(28, 25, 21, 0.18);
+  --scroll-thumb-hover: rgba(28, 25, 21, 0.32);
+
+  --xhs-bg: rgba(209, 58, 70, 0.09);
+  --xhs-text: #b82934;
+  --xhs-border: rgba(209, 58, 70, 0.26);
+  --dy-bg: rgba(29, 111, 138, 0.09);
+  --dy-text: #165970;
+  --dy-border: rgba(29, 111, 138, 0.26);
+  --wx-bg: rgba(22, 121, 77, 0.09);
+  --wx-text: #12613d;
+  --wx-border: rgba(22, 121, 77, 0.26);
+}
+
+/* ==========================================================================
+   Base & Typography
+   ========================================================================== */
+
 @layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+
   body {
-    font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    font-family: "Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
 
   .num-tabular {
@@ -12,19 +184,227 @@
   }
 
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(148, 163, 184, 0.25);
+    background: var(--scroll-thumb);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(148, 163, 184, 0.45);
+    background: var(--scroll-thumb-hover);
   }
+
+  /* Subtle accessible focus ring */
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+/* ==========================================================================
+   Surface Helpers & Studio Primitives
+   ========================================================================== */
+
+.surface-shell {
+  background-color: var(--bg-shell);
+}
+
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm);
+}
+
+.surface-glass {
+  background-color: var(--bg-glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-default);
+}
+
+.surface-inset {
+  background-color: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.divider-list > :not(:first-child) {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.studio-ambient {
+  background-image:
+    radial-gradient(ellipse 68% 42% at 15% -6%, var(--accent-soft), transparent 62%),
+    radial-gradient(ellipse 52% 38% at 88% 108%, var(--warn-soft), transparent 65%);
+}
+
+.btn-primary {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  transition: background-color 140ms ease, transform 120ms ease, box-shadow 140ms ease;
+}
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  box-shadow: 0 4px 14px -4px var(--accent-border), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+.btn-primary:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+.btn-primary:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.btn-secondary {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.btn-secondary:hover:not(:disabled) {
+  background-color: var(--bg-elevated);
+  border-color: var(--border-strong);
+}
+.btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-ghost {
+  color: var(--text-secondary);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.btn-ghost:hover:not(:disabled) {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.input-field {
+  background-color: var(--bg-inset);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+.input-field::placeholder {
+  color: var(--text-faint);
+}
+.input-field:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.tab-indicator {
+  position: relative;
+}
+.tab-indicator[data-active="true"]::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 9999px;
+  background-color: var(--accent);
+}
+
+/* ==========================================================================
+   Motion & Micro-Interactions
+   ========================================================================== */
+
+@keyframes drawer-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes shimmer-bar {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes pulse-soft {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+.animate-drawer-right {
+  animation: drawer-in-right 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-modal-in {
+  animation: modal-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-fade-up {
+  animation: fade-in-up 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-toast-in {
+  animation: toast-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-pulse-soft {
+  animation: pulse-soft 1.9s ease-in-out infinite;
+}
+
+.running-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  animation: shimmer-bar 1.8s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -35,17 +415,49 @@
   }
 }
 
+/* ==========================================================================
+   React Flow Theme Overrides
+   ========================================================================== */
+
 .react-flow__background {
-  background-color: #090e1a;
+  background-color: var(--bg-dag);
+}
+
+.react-flow__controls {
+  border: 1px solid var(--border-default) !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+  box-shadow: var(--shadow-md) !important;
 }
 
 .react-flow__controls button {
-  background-color: #0f172a;
-  border-color: #1e293b;
-  color: #cbd5e1;
+  background-color: var(--bg-glass) !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
+  color: var(--text-secondary) !important;
+  backdrop-filter: blur(10px);
+  width: 30px;
+  height: 30px;
+}
+
+.react-flow__controls button:last-child {
+  border-bottom: none !important;
 }
 
 .react-flow__controls button:hover {
-  background-color: #1e293b;
-  color: #f8fafc;
+  background-color: var(--bg-elevated) !important;
+  color: var(--text-primary) !important;
+}
+
+.react-flow__controls svg {
+  fill: currentColor;
+}
+
+.react-flow__minimap {
+  border-radius: 10px !important;
+  overflow: hidden;
+  box-shadow: var(--shadow-md) !important;
+}
+
+.react-flow__edge-textwrapper text {
+  font-family: "JetBrains Mono", monospace !important;
 }
