@@ -1,0 +1,3 @@
+{
+  "install": "python3 -m pip install --no-input -r requirements.txt && (command -v pnpm >/dev/null 2>&1 || corepack enable) && pnpm --dir frontend install --frozen-lockfile && if ! command -v redis-server >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then if [ \"$(id -u)\" -eq 0 ]; then apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq redis-server; else sudo -n apt-get update -qq && sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq redis-server; fi; fi"
+}
