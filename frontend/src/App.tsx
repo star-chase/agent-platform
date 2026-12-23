@@ -1,18 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
+  ArrowLeft,
+  ArrowRight,
   Database,
   FileText,
   GitBranch,
   KeyRound,
   Layers,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Radio,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldAlert,
+  Sparkles,
+  Sun,
   Wifi,
   WifiOff,
+  X,
 } from "lucide-react";
 import {
   checkHealth,
@@ -25,17 +34,24 @@ import {
   listBrands,
   listPendingApprovals,
   listWorkflows,
+  seedDemoBrandLumi,
   setStoredApiKey,
   subscribeWorkflowEvents,
 } from "./api/client";
 import { ApprovalPanel } from "./components/ApprovalPanel";
 import { ArtifactsPanel } from "./components/ArtifactsPanel";
 import { BrandMemoryPanel } from "./components/BrandMemoryPanel";
+import { CommandPalette } from "./components/CommandPalette";
+import { CopyButton } from "./components/CopyButton";
 import { DagCanvas } from "./components/DagCanvas";
 import { NodeInspector } from "./components/NodeInspector";
 import { StatusBadge, formatMs, formatUsd } from "./components/StatusBadge";
+import { useToast } from "./components/Toast";
 import { TraceWaterfall } from "./components/TraceWaterfall";
-import { WorkflowComposer } from "./components/WorkflowComposer";
+import {
+  WorkflowComposer,
+  type ComposerInitialPreset,
+} from "./components/WorkflowComposer";
 import type {
   ApprovalItem,
   ArtifactRecord,
@@ -53,8 +69,10 @@ import type {
   WorkflowSummary,
   WorkflowTrace,
 } from "./types/api";
+import { useTheme } from "./utils/theme";
 
 type CenterTab = "dag" | "artifacts" | "trace" | "approvals" | "memory" | "output";
+type StatusFilter = "all" | "RUNNING" | "COMPLETED" | "FAILED" | "WAITING_APPROVAL";
 
 function buildNodeStateMap(detail: WorkflowDetailResponse | null): Record<string, MergedNodeState> {
   const map: Record<string, MergedNodeState> = {};
@@ -85,12 +103,23 @@ function buildNodeStateMap(detail: WorkflowDetailResponse | null): Record<string
 }
 
 export default function App() {
+  const toast = useToast();
+  const { theme, toggleTheme } = useTheme();
+
   const [healthy, setHealthy] = useState<boolean | null>(null);
   const [authState, setAuthState] = useState<AuthMeResponse | null>(null);
   const [apiKeyDraft, setApiKeyDraft] = useState(() => getStoredApiKey());
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
   const [domainFilter, setDomainFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [wfSearch, setWfSearch] = useState("");
+  const [goalExpanded, setGoalExpanded] = useState(false);
+
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
   const [brands, setBrands] = useState<BrandSummaryItem[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
@@ -106,7 +135,9 @@ export default function App() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [tab, setTab] = useState<CenterTab>("dag");
   const [composerOpen, setComposerOpen] = useState(false);
+  const [composerPreset, setComposerPreset] = useState<ComposerInitialPreset | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
   const refreshTimerRef = useRef<number | null>(null);
 
   const refreshSidebar = useCallback(async () => {
@@ -124,7 +155,7 @@ export default function App() {
       return;
     }
     const [list, pending, brandList] = await Promise.all([
-      listWorkflows(30, domainFilter).catch(() => []),
+      listWorkflows(50, domainFilter).catch(() => []),
       listPendingApprovals().catch(() => []),
       listBrands().catch(() => []),
     ]);
@@ -181,6 +212,7 @@ export default function App() {
     }
     setSelectedNodeId(null);
     setRevisionEvents([]);
+    setGoalExpanded(false);
     void refreshActiveWorkflow(activeWorkflowId);
   }, [activeWorkflowId, refreshActiveWorkflow]);
 
@@ -205,7 +237,27 @@ export default function App() {
     };
   }, []);
 
-  // 订阅实时 SSE（含 Critic–Revise node_revision_requested 事件）
+  // Global keyboard shortcuts: Cmd/Ctrl+K palette, Esc dismiss inspector/modal
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (e.key === "Escape") {
+        if (paletteOpen) {
+          setPaletteOpen(false);
+        } else if (selectedNodeId) {
+          setSelectedNodeId(null);
+        } else if (mobileDrawerOpen) {
+          setMobileDrawerOpen(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [paletteOpen, selectedNodeId, mobileDrawerOpen]);
+
+  // Real-time SSE subscription
   useEffect(() => {
     if (!activeWorkflowId) return;
     const unsubscribe = subscribeWorkflowEvents({
@@ -317,6 +369,24 @@ export default function App() {
     return set;
   }, [approvals, activeWorkflowId]);
 
+  const filteredWorkflows = useMemo(() => {
+    const q = wfSearch.trim().toLowerCase();
+    return workflows.filter((wf) => {
+      if (statusFilter === "WAITING_APPROVAL") {
+        if (!approvals.some((a) => a.workflow_id === wf.id)) return false;
+      } else if (statusFilter !== "all" && wf.status !== statusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        wf.goal.toLowerCase().includes(q) ||
+        wf.id.toLowerCase().includes(q) ||
+        (wf.brand_id ?? "").toLowerCase().includes(q) ||
+        (wf.domain ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [workflows, statusFilter, wfSearch, approvals]);
+
   const selectedSpec = useMemo(
     () => detail?.workflow.dag?.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [detail, selectedNodeId]
@@ -342,330 +412,770 @@ export default function App() {
   );
 
   const currentStatus = liveWorkflowStatus ?? detail?.workflow.status ?? "PLANNING";
+  const totalDagNodes = detail?.workflow.dag?.nodes?.length ?? 0;
+  const completedDagNodes = useMemo(() => {
+    if (!detail) return 0;
+    return (detail.workflow.dag?.nodes ?? []).filter(
+      (n) => liveNodeStates[n.id]?.status === "COMPLETED"
+    ).length;
+  }, [detail, liveNodeStates]);
+  const nodeProgressPct = totalDagNodes > 0 ? Math.round((completedDagNodes / totalDagNodes) * 100) : 0;
+
+  const budgetPct =
+    cost?.budget_usd && cost.budget_usd > 0
+      ? Math.min(100, Math.round((cost.cost_usd / cost.budget_usd) * 100))
+      : null;
+
+  const openComposerWithPreset = (preset?: ComposerInitialPreset | null) => {
+    setComposerPreset(preset ?? null);
+    setComposerOpen(true);
+  };
+
+  const handleSeedDemo = async () => {
+    setSeedingDemo(true);
+    try {
+      await seedDemoBrandLumi();
+      toast.push("已初始化露米 (brand_lumi) 演示品牌档案", "success");
+      await refreshSidebar();
+      setTab("memory");
+    } catch (err: unknown) {
+      toast.push(err instanceof Error ? err.message : "初始化失败", "error");
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
 
   const handleSaveApiKey = (e: FormEvent) => {
     e.preventDefault();
     setStoredApiKey(apiKeyDraft);
     setAuthModalOpen(false);
+    toast.push("已更新会话 API Key", "success");
     void refreshSidebar();
   };
 
-  return (
-    <div className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
-      {/* 顶栏 */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-950/90 px-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-400 ring-1 ring-indigo-500/35">
-            <GitBranch className="h-4 w-4" />
+  const sidebarContent = (
+    <div className="flex h-full flex-col">
+      {/* Domain filter + search + status chips */}
+      <div
+        className="space-y-2.5 border-b px-3 py-3"
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
+        <div className="flex items-center justify-between">
+          <span
+            className="text-[11px] font-semibold uppercase tracking-wider"
+            style={{ color: "var(--text-muted)" }}
+          >
+            工作流 · {filteredWorkflows.length}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              void refreshSidebar();
+              if (activeWorkflowId) void refreshActiveWorkflow(activeWorkflowId);
+            }}
+            className="btn-ghost rounded-md p-1"
+            title="刷新列表"
+            aria-label="刷新列表"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+
+        <div className="surface-inset grid grid-cols-3 rounded-xl p-0.5 text-[11px]">
+          {[
+            { id: "all", label: "全部" },
+            { id: "ad_studio", label: "广告" },
+            { id: "general", label: "通用" },
+          ].map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setDomainFilter(opt.id)}
+              className="rounded-lg py-1 font-medium transition-colors"
+              style={{
+                backgroundColor: domainFilter === opt.id ? "var(--bg-surface)" : "transparent",
+                color: domainFilter === opt.id ? "var(--text-primary)" : "var(--text-muted)",
+                boxShadow: domainFilter === opt.id ? "var(--shadow-sm)" : "none",
+              }}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
+            style={{ color: "var(--text-muted)" }}
+          />
+          <input
+            type="text"
+            value={wfSearch}
+            onChange={(e) => setWfSearch(e.target.value)}
+            placeholder="搜索目标、品牌或 ID..."
+            className="input-field w-full rounded-lg py-1.5 pl-8 pr-2.5 text-xs"
+          />
+        </div>
+
+        <div className="flex flex-wrap gap-1">
+          {[
+            { id: "all" as const, label: "全部" },
+            { id: "RUNNING" as const, label: "运行中" },
+            { id: "WAITING_APPROVAL" as const, label: "待审批" },
+            { id: "COMPLETED" as const, label: "已完成" },
+            { id: "FAILED" as const, label: "失败" },
+          ].map((opt) => {
+            const active = statusFilter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setStatusFilter(opt.id)}
+                className="rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition-colors"
+                style={{
+                  backgroundColor: active ? "var(--accent-soft)" : "transparent",
+                  borderColor: active ? "var(--accent-border)" : "var(--border-subtle)",
+                  color: active ? "var(--accent-text)" : "var(--text-muted)",
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Workflow list */}
+      <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
+        {filteredWorkflows.length === 0 ? (
+          <div
+            className="rounded-xl border border-dashed p-5 text-center text-xs"
+            style={{ borderColor: "var(--border-default)", color: "var(--text-muted)" }}
+          >
+            {workflows.length === 0 ? "暂无工作流记录，从右侧快捷卡片启动。" : "没有匹配的工作流。"}
           </div>
-          <div>
-            <h1 className="text-sm font-semibold tracking-tight text-slate-100">
-              Agent Platform · ad_studio Workbench
-            </h1>
-            <p className="text-[11px] text-slate-500">
-              多 Agent 广告投放与合规编排 · L2 黑板 · L3/L4 品牌记忆 · 引擎级 HITL 与合规硬门禁
-            </p>
+        ) : (
+          filteredWorkflows.map((wf) => {
+            const isActive = wf.id === activeWorkflowId && tab !== "memory";
+            const hasPending = approvals.some((a) => a.workflow_id === wf.id);
+            return (
+              <button
+                key={wf.id}
+                type="button"
+                onClick={() => {
+                  setActiveWorkflowId(wf.id);
+                  if (tab === "memory") setTab("dag");
+                  setMobileDrawerOpen(false);
+                }}
+                className="relative w-full rounded-xl border p-3 text-left transition-all"
+                style={{
+                  backgroundColor: isActive ? "var(--bg-surface)" : "transparent",
+                  borderColor: isActive ? "var(--border-default)" : "transparent",
+                  boxShadow: isActive ? "var(--shadow-sm)" : "none",
+                }}
+              >
+                {isActive && (
+                  <span
+                    className="absolute bottom-3 left-0 top-3 w-[3px] rounded-full"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  />
+                )}
+                <div className="flex items-center justify-between gap-2 pl-1">
+                  <span className="truncate font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>
+                    {wf.domain || "general"}
+                    {wf.brand_id ? ` · ${wf.brand_id}` : ""}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {hasPending && (
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: "var(--warn)" }}
+                        title="存在待审批节点"
+                      />
+                    )}
+                    <StatusBadge status={wf.status} compact />
+                  </div>
+                </div>
+                <p
+                  className="mt-1.5 line-clamp-2 pl-1 text-xs font-medium leading-relaxed"
+                  style={{ color: isActive ? "var(--text-primary)" : "var(--text-secondary)" }}
+                >
+                  {wf.goal}
+                </p>
+                <div
+                  className="num-tabular mt-2 flex items-center justify-between pl-1 font-mono text-[10px]"
+                  style={{ color: "var(--text-faint)" }}
+                >
+                  <span>{wf.created_at.slice(5, 16)}</span>
+                  <span>
+                    {wf.budget_usd !== null ? `预算 ${formatUsd(wf.budget_usd)}` : "无限预算"}
+                  </span>
+                </div>
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      {/* Pinned global workspace shortcuts */}
+      <div
+        className="space-y-1 border-t p-2.5"
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setTab("approvals");
+            setMobileDrawerOpen(false);
+          }}
+          className="btn-ghost flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium"
+          style={
+            tab === "approvals"
+              ? { backgroundColor: "var(--bg-elevated)", color: "var(--text-primary)" }
+              : undefined
+          }
+        >
+          <span className="inline-flex items-center gap-2">
+            <ShieldAlert
+              className="h-3.5 w-3.5"
+              style={{ color: approvals.length > 0 ? "var(--warn)" : "var(--text-muted)" }}
+            />
+            HITL 审批队列
+          </span>
+          <span
+            className="num-tabular rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+            style={{
+              backgroundColor: approvals.length > 0 ? "var(--warn-soft)" : "var(--bg-inset)",
+              color: approvals.length > 0 ? "var(--warn-text)" : "var(--text-muted)",
+            }}
+          >
+            {approvals.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setTab("memory");
+            setMobileDrawerOpen(false);
+          }}
+          className="btn-ghost flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium"
+          style={
+            tab === "memory"
+              ? { backgroundColor: "var(--bg-elevated)", color: "var(--text-primary)" }
+              : undefined
+          }
+        >
+          <span className="inline-flex items-center gap-2">
+            <Database className="h-3.5 w-3.5" style={{ color: "var(--accent-text)" }} />
+            品牌记忆 & 红线
+          </span>
+          {pendingCandidateCount > 0 ? (
+            <span
+              className="num-tabular rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+              style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn-text)" }}
+            >
+              待审 {pendingCandidateCount}
+            </span>
+          ) : (
+            <span className="num-tabular font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+              {brands.length} 品牌
+            </span>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div
+      className="flex h-screen flex-col overflow-hidden"
+      style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
+    >
+      {/* Topbar — crisp, calm, single row */}
+      <header
+        className="surface-shell flex h-14 shrink-0 items-center justify-between border-b px-3 sm:px-4"
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          {/* Desktop sidebar toggle */}
+          <button
+            type="button"
+            onClick={() => setSidebarOpen((v) => !v)}
+            className="btn-ghost hidden rounded-lg p-1.5 lg:inline-flex"
+            title={sidebarOpen ? "收起侧栏" : "展开侧栏"}
+            aria-label={sidebarOpen ? "收起侧栏" : "展开侧栏"}
+          >
+            {sidebarOpen ? (
+              <PanelLeftClose className="h-4 w-4" />
+            ) : (
+              <PanelLeftOpen className="h-4 w-4" />
+            )}
+          </button>
+          {/* Mobile sidebar toggle */}
+          <button
+            type="button"
+            onClick={() => setMobileDrawerOpen(true)}
+            className="btn-ghost inline-flex rounded-lg p-1.5 lg:hidden"
+            aria-label="打开工作流菜单"
+          >
+            <PanelLeftOpen className="h-4 w-4" />
+          </button>
+
+          {/* Brand mark */}
+          <div className="flex items-center gap-2.5">
+            <span
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border"
+              style={{
+                backgroundColor: "var(--accent-soft)",
+                borderColor: "var(--accent-border)",
+                color: "var(--accent-text)",
+              }}
+            >
+              <GitBranch className="h-4 w-4" />
+            </span>
+            <div className="flex items-baseline gap-2">
+              <h1 className="text-sm font-bold tracking-tight" style={{ color: "var(--text-primary)" }}>
+                ad_studio
+              </h1>
+              <span
+                className="hidden text-xs font-medium sm:inline"
+                style={{ color: "var(--text-muted)" }}
+              >
+                Agent Platform
+              </span>
+            </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] ${
-              healthy
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                : healthy === false
-                  ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
-                  : "border-slate-700 bg-slate-900 text-slate-400"
-            }`}
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          {/* API health pill */}
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] font-medium"
+            style={{
+              backgroundColor:
+                healthy === true
+                  ? "var(--success-soft)"
+                  : healthy === false
+                    ? "var(--danger-soft)"
+                    : "var(--bg-surface)",
+              borderColor:
+                healthy === true
+                  ? "var(--success-border)"
+                  : healthy === false
+                    ? "var(--danger-border)"
+                    : "var(--border-subtle)",
+              color:
+                healthy === true
+                  ? "var(--success-text)"
+                  : healthy === false
+                    ? "var(--danger-text)"
+                    : "var(--text-muted)",
+            }}
           >
             <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                healthy ? "bg-emerald-400" : healthy === false ? "bg-rose-400" : "bg-slate-500"
-              }`}
+              className="h-1.5 w-1.5 rounded-full"
+              style={{
+                backgroundColor:
+                  healthy === true
+                    ? "var(--success)"
+                    : healthy === false
+                      ? "var(--danger)"
+                      : "var(--text-faint)",
+              }}
             />
-            {healthy ? "API OK" : healthy === false ? "API Offline" : "Checking"}
-          </div>
+            <span className="hidden sm:inline">
+              {healthy === true ? "在线" : healthy === false ? "离线" : "检测中"}
+            </span>
+          </span>
+
+          {/* Cmd+K trigger */}
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            className="btn-secondary hidden items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs md:inline-flex"
+            style={{ color: "var(--text-muted)" }}
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span>搜索 / 命令</span>
+            <kbd
+              className="rounded border px-1 py-0.5 font-mono text-[10px]"
+              style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-inset)" }}
+            >
+              ⌘K
+            </kbd>
+          </button>
+
+          {/* Theme toggle */}
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="btn-secondary rounded-xl p-1.5"
+            title={theme === "dark" ? "切换到暖白亮色主题" : "切换到暖炭黑深色主题"}
+            aria-label="切换主题"
+          >
+            {theme === "dark" ? (
+              <Sun className="h-4 w-4" style={{ color: "var(--warn)" }} />
+            ) : (
+              <Moon className="h-4 w-4" style={{ color: "var(--text-secondary)" }} />
+            )}
+          </button>
 
           {authState?.auth_enabled && (
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                authState.authenticated
-                  ? "border-slate-700 bg-slate-900 text-slate-300 hover:text-slate-100"
-                  : "border-rose-500/50 bg-rose-500/15 text-rose-200"
-              }`}
+              className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium"
+              style={
+                !authState.authenticated
+                  ? {
+                      borderColor: "var(--danger-border)",
+                      backgroundColor: "var(--danger-soft)",
+                      color: "var(--danger-text)",
+                    }
+                  : undefined
+              }
             >
               <KeyRound className="h-3.5 w-3.5" />
-              {authState.authenticated
-                ? authState.principal?.tenant_id || "已认证"
-                : "输入 API Key"}
+              <span className="hidden sm:inline">
+                {authState.authenticated ? authState.principal?.tenant_id || "已认证" : "输入 Key"}
+              </span>
             </button>
           )}
 
           <button
             type="button"
-            onClick={() => setTab("memory")}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-              tab === "memory"
-                ? "border-indigo-500/60 bg-indigo-500/15 text-indigo-200"
-                : pendingCandidateCount > 0
-                  ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
-                  : "border-slate-800 bg-slate-900 text-slate-300 hover:text-slate-100"
-            }`}
-          >
-            <Database className="h-3.5 w-3.5" />
-            品牌记忆
-            {pendingCandidateCount > 0 && (
-              <span className="num-tabular font-mono text-[11px] text-amber-300">
-                (待审 {pendingCandidateCount})
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab("approvals")}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-              approvals.length > 0
-                ? "border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
-                : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <ShieldAlert className="h-3.5 w-3.5" />
-            审批 ({approvals.length})
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setComposerOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-500"
+            onClick={() => openComposerWithPreset(null)}
+            className="btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
           >
             <Plus className="h-3.5 w-3.5" />
-            新建 Workflow
+            <span>新建</span>
+            <span className="hidden sm:inline">Workflow</span>
           </button>
         </div>
       </header>
 
-      {/* 主体三栏 */}
+      {/* Main layout */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* 左栏：Workflow 列表 + 领域筛选 */}
-        <aside className="flex w-72 shrink-0 flex-col border-r border-slate-800/90 bg-slate-950/70">
-          <div className="space-y-2 border-b border-slate-800/80 px-3 py-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-300">
-                工作流记录 ({workflows.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => {
+        {/* Desktop collapsible sidebar */}
+        {sidebarOpen && (
+          <aside
+            className="surface-shell hidden w-72 shrink-0 border-r lg:block"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            {sidebarContent}
+          </aside>
+        )}
+
+        {/* Mobile sidebar drawer */}
+        {mobileDrawerOpen && (
+          <div
+            className="fixed inset-0 z-40 flex lg:hidden"
+            style={{ backgroundColor: "var(--bg-overlay)", backdropFilter: "blur(4px)" }}
+            onClick={() => setMobileDrawerOpen(false)}
+          >
+            <aside
+              className="surface-shell h-full w-72 border-r"
+              style={{ borderColor: "var(--border-default)", boxShadow: "var(--shadow-lg)" }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="flex h-12 items-center justify-between border-b px-3"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <span className="text-xs font-semibold">导航菜单</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileDrawerOpen(false)}
+                  className="btn-ghost rounded-md p-1"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="h-[calc(100%-3rem)]">{sidebarContent}</div>
+            </aside>
+          </div>
+        )}
+
+        {/* Center stage */}
+        <main className="studio-ambient flex min-w-0 flex-1 flex-col overflow-hidden p-3 sm:p-4">
+          {tab === "memory" ? (
+            <div className="flex h-full flex-col gap-3 overflow-hidden">
+              {detail && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTab("dag")}
+                    className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    返回工作流 {detail.workflow.id.length > 14 ? `${detail.workflow.id.slice(0, 12)}…` : detail.workflow.id}
+                  </button>
+                </div>
+              )}
+              <div className="min-h-0 flex-1">
+                <BrandMemoryPanel
+                  brands={brands}
+                  initialBrandId={activeBrandId}
+                  onBrandsChanged={() => {
+                    void refreshSidebar();
+                  }}
+                />
+              </div>
+            </div>
+          ) : tab === "approvals" && !detail ? (
+            <div className="h-full overflow-hidden">
+              <ApprovalPanel
+                approvals={approvals}
+                activeWorkflowId={activeWorkflowId}
+                onSelectWorkflow={(wfId) => {
+                  setActiveWorkflowId(wfId);
+                  setTab("dag");
+                }}
+                onDecided={() => {
                   void refreshSidebar();
                   if (activeWorkflowId) void refreshActiveWorkflow(activeWorkflowId);
                 }}
-                className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
-                title="刷新列表"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              </button>
+              />
             </div>
-            <div className="grid grid-cols-3 rounded-lg border border-slate-800 bg-slate-900/70 p-0.5 text-[11px]">
-              {[
-                { id: "all", label: "全部" },
-                { id: "ad_studio", label: "ad_studio" },
-                { id: "general", label: "general" },
-              ].map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setDomainFilter(opt.id)}
-                  className={`rounded-md py-1 font-medium transition-colors ${
-                    domainFilter === opt.id
-                      ? "bg-slate-800 text-slate-100"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
-            {workflows.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-800 p-5 text-center text-xs text-slate-500">
-                暂无 Workflow 记录。点击右上角「新建 Workflow」发起任务。
-              </div>
-            ) : (
-              workflows.map((wf) => {
-                const isActive = wf.id === activeWorkflowId;
-                return (
-                  <button
-                    key={wf.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveWorkflowId(wf.id);
-                      if (tab === "memory") setTab("dag");
-                    }}
-                    className={`w-full rounded-xl border p-3 text-left transition-colors ${
-                      isActive
-                        ? "border-indigo-500/60 bg-indigo-500/10"
-                        : "border-slate-800/80 bg-slate-900/50 hover:border-slate-700 hover:bg-slate-900"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[10px] text-slate-400">
-                        {wf.domain || "general"}
-                        {wf.brand_id ? ` · ${wf.brand_id}` : ""}
-                      </span>
-                      <StatusBadge status={wf.status} compact />
-                    </div>
-                    <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-200">
-                      {wf.goal}
-                    </p>
-                    <div className="num-tabular mt-2 flex items-center justify-between font-mono text-[10px] text-slate-500">
-                      <span>{wf.created_at.slice(0, 16)}</span>
-                      <span>
-                        {wf.budget_usd !== null ? `预算 ${formatUsd(wf.budget_usd)}` : "无限预算"}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </aside>
-
-        {/* 中栏：主视图 */}
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden p-4">
-          {tab === "memory" ? (
-            <BrandMemoryPanel
-              brands={brands}
-              initialBrandId={activeBrandId}
-              onBrandsChanged={() => {
-                void refreshSidebar();
-              }}
-            />
           ) : detail ? (
             <>
-              {/* Workflow 摘要条 */}
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800/90 bg-slate-900/60 px-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusBadge status={currentStatus} />
-                    <span className="font-mono text-xs text-indigo-300">
-                      {detail.workflow.domain || "general"}
-                      {detail.workflow.playbook_id ? ` / ${detail.workflow.playbook_id}` : ""}
-                    </span>
-                    {activeBrandId && (
-                      <span className="font-mono text-xs text-emerald-300">
-                        brand:{activeBrandId}
+              {/* Workflow summary header */}
+              <div className="surface-card mb-3 rounded-2xl px-4 py-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge status={currentStatus} />
+                      <span
+                        className="rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium"
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          color: "var(--accent-text)",
+                        }}
+                      >
+                        {detail.workflow.domain || "general"}
+                        {detail.workflow.playbook_id ? ` / ${detail.workflow.playbook_id}` : ""}
                       </span>
-                    )}
-                    <span className="font-mono text-xs text-slate-500">
-                      {detail.workflow.id.slice(0, 12)}
-                    </span>
-                    <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-400">
-                      {sseState === "live" ? (
-                        <>
-                          <Wifi className="h-3 w-3 text-emerald-400" />
-                          SSE LIVE
-                        </>
-                      ) : sseState === "reconnecting" || sseState === "connecting" ? (
-                        <>
-                          <Radio className="h-3 w-3 animate-pulse text-amber-400" />
-                          {sseState.toUpperCase()}
-                        </>
-                      ) : sseState === "error" ? (
-                        <>
-                          <WifiOff className="h-3 w-3 text-rose-400" />
-                          SSE ERROR
-                        </>
-                      ) : (
-                        <>
-                          <Radio className="h-3 w-3 text-slate-500" />
-                          SSE {sseState.toUpperCase()}
-                        </>
+                      {activeBrandId && (
+                        <span
+                          className="rounded-md px-1.5 py-0.5 font-mono text-[11px]"
+                          style={{
+                            backgroundColor: "var(--bg-elevated)",
+                            color: "var(--text-secondary)",
+                          }}
+                        >
+                          {activeBrandId}
+                        </span>
                       )}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 truncate text-sm font-medium text-slate-100">
-                    {detail.workflow.goal}
-                  </p>
-                </div>
+                      <span className="inline-flex items-center gap-1 font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+                        {detail.workflow.id.length > 14 ? `${detail.workflow.id.slice(0, 12)}…` : detail.workflow.id}
+                        <CopyButton
+                          text={detail.workflow.id}
+                          toastMessage="已复制 Workflow ID"
+                          compact
+                        />
+                      </span>
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px]"
+                        style={{
+                          color:
+                            sseState === "live"
+                              ? "var(--success-text)"
+                              : sseState === "error"
+                                ? "var(--danger-text)"
+                                : sseState === "reconnecting" || sseState === "connecting"
+                                  ? "var(--warn-text)"
+                                  : "var(--text-muted)",
+                        }}
+                      >
+                        {sseState === "live" ? (
+                          <Wifi className="h-3 w-3" />
+                        ) : sseState === "error" ? (
+                          <WifiOff className="h-3 w-3" />
+                        ) : (
+                          <Radio className="h-3 w-3" />
+                        )}
+                        {sseState === "live" ? "实时同步" : sseState.toUpperCase()}
+                      </span>
+                    </div>
 
-                <div className="num-tabular flex shrink-0 items-center gap-4 font-mono text-xs">
-                  <div>
-                    <div className="text-[11px] text-slate-500">总耗时</div>
-                    <div className="text-slate-200">{formatMs(trace?.duration_ms)}</div>
+                    <button
+                      type="button"
+                      onClick={() => setGoalExpanded((v) => !v)}
+                      className="mt-2 block w-full text-left"
+                      title={goalExpanded ? "点击收起目标全文" : "点击展开目标全文"}
+                    >
+                      <p
+                        className={`text-sm font-medium leading-snug ${
+                          goalExpanded ? "" : "truncate"
+                        }`}
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        {detail.workflow.goal}
+                      </p>
+                    </button>
                   </div>
-                  <div>
-                    <div className="text-[11px] text-slate-500">已花 / 预算</div>
-                    <div className="text-emerald-300">
-                      {formatUsd(cost?.cost_usd)} /{" "}
-                      {cost?.budget_usd !== null && cost?.budget_usd !== undefined
-                        ? formatUsd(cost.budget_usd)
-                        : "∞"}
+
+                  {/* Telemetry strip */}
+                  <div className="num-tabular flex shrink-0 flex-wrap items-center gap-4 font-mono text-xs sm:gap-5">
+                    {totalDagNodes > 0 && (
+                      <div className="min-w-[84px]">
+                        <div className="flex justify-between text-[10px]" style={{ color: "var(--text-muted)" }}>
+                          <span>节点进度</span>
+                          <span>
+                            {completedDagNodes}/{totalDagNodes}
+                          </span>
+                        </div>
+                        <div
+                          className="mt-1 h-1.5 overflow-hidden rounded-full"
+                          style={{ backgroundColor: "var(--bg-inset)" }}
+                        >
+                          <div
+                            className="h-full rounded-full transition-[width] duration-300"
+                            style={{ width: `${nodeProgressPct}%`, backgroundColor: "var(--accent)" }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div>
+                      <div className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                        总耗时
+                      </div>
+                      <div className="font-semibold" style={{ color: "var(--text-primary)" }}>
+                        {formatMs(trace?.duration_ms)}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                        费用 / 预算
+                      </div>
+                      <div className="font-semibold" style={{ color: "var(--accent-text)" }}>
+                        {formatUsd(cost?.cost_usd)}
+                        <span className="font-normal" style={{ color: "var(--text-muted)" }}>
+                          {" "}
+                          /{" "}
+                          {cost?.budget_usd !== null && cost?.budget_usd !== undefined
+                            ? formatUsd(cost.budget_usd)
+                            : "∞"}
+                        </span>
+                      </div>
+                      {budgetPct !== null && (
+                        <div
+                          className="mt-1 h-1 overflow-hidden rounded-full"
+                          style={{ backgroundColor: "var(--bg-inset)" }}
+                        >
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${budgetPct}%`,
+                              backgroundColor: budgetPct >= 90 ? "var(--danger)" : budgetPct >= 70 ? "var(--warn)" : "var(--success)",
+                            }}
+                          />
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* 实时 Critic–Revise 审校打回提示条 */}
+              {/* Live Critic–Revise banner */}
               {revisionEvents.length > 0 && (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-950/20 px-3.5 py-2 text-xs text-amber-200">
+                <div
+                  className="animate-fade-up mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs"
+                  style={{
+                    backgroundColor: "var(--warn-soft)",
+                    borderColor: "var(--warn-border)",
+                    color: "var(--warn-text)",
+                  }}
+                >
                   <div className="flex items-center gap-2">
-                    <RotateCcw className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    <RotateCcw className="h-3.5 w-3.5 shrink-0" />
                     <span>
-                      审校返修触发：<strong>{revisionEvents[0].from_node}</strong> →{" "}
+                      审校返修：<strong>{revisionEvents[0].from_node}</strong> →{" "}
                       <strong>{revisionEvents[0].target_node}</strong>（第{" "}
                       {revisionEvents[0].revision_round} 轮
                       {revisionEvents[0].issues_count ? `，${revisionEvents[0].issues_count} 项问题` : ""}
-                      {revisionEvents[0].escalated_to_approval ? "，已升格人工裁决" : ""}）
+                      {revisionEvents[0].escalated_to_approval ? "，已转人工裁决" : ""}）
                     </span>
                   </div>
-                  <span className="font-mono text-[11px] text-amber-300/80">
+                  <span className="num-tabular font-mono text-[10px] opacity-80">
                     {revisionEvents[0].ts}
                   </span>
                 </div>
               )}
 
-              {/* 视图切换标签 */}
-              <div className="mb-3 flex flex-wrap items-center gap-1.5">
+              {/* Clean underline tab navigation */}
+              <div
+                className="mb-3 flex items-center gap-1 overflow-x-auto border-b"
+                style={{ borderColor: "var(--border-subtle)" }}
+                role="tablist"
+              >
                 {(
                   [
-                    { id: "dag", label: "DAG 拓扑视图", icon: GitBranch },
+                    { id: "dag", label: "DAG 拓扑", icon: GitBranch },
                     {
                       id: "artifacts",
-                      label: `黑板产物 & 合规 (${artifacts.length})`,
+                      label: "黑板产物 & 合规",
+                      count: artifacts.length,
                       icon: Layers,
                     },
-                    { id: "trace", label: "Trace 瀑布流 & 成本", icon: Activity },
+                    { id: "trace", label: "Trace & 成本", icon: Activity },
                     {
                       id: "approvals",
-                      label: `HITL 审批 (${approvals.length})`,
+                      label: "HITL 审批",
+                      count: approvals.length,
+                      warn: approvals.length > 0,
                       icon: ShieldAlert,
                     },
-                    { id: "memory", label: "品牌记忆 & 规则", icon: Database },
                     { id: "output", label: "最终产出", icon: FileText },
                   ] as const
-                ).map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setTab(id)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                      tab === id
-                        ? "border-indigo-500/60 bg-indigo-500/15 text-indigo-200"
-                        : "border-slate-800 bg-slate-900/50 text-slate-400 hover:border-slate-700 hover:text-slate-200"
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {label}
-                  </button>
-                ))}
+                ).map(({ id, label, icon: Icon, ...rest }) => {
+                  const active = tab === id;
+                  const count = "count" in rest ? rest.count : undefined;
+                  const warn = "warn" in rest ? rest.warn : false;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-active={active}
+                      onClick={() => setTab(id)}
+                      className="tab-indicator inline-flex shrink-0 items-center gap-1.5 px-3 py-2 text-xs font-medium transition-colors"
+                      style={{
+                        color: active ? "var(--text-primary)" : "var(--text-muted)",
+                      }}
+                    >
+                      <Icon
+                        className="h-3.5 w-3.5"
+                        style={{
+                          color: warn
+                            ? "var(--warn)"
+                            : active
+                              ? "var(--accent-text)"
+                              : undefined,
+                        }}
+                      />
+                      <span>{label}</span>
+                      {count !== undefined && (
+                        <span
+                          className="num-tabular rounded-full px-1.5 py-0.5 font-mono text-[10px]"
+                          style={{
+                            backgroundColor: warn ? "var(--warn-soft)" : "var(--bg-elevated)",
+                            color: warn ? "var(--warn-text)" : "var(--text-secondary)",
+                          }}
+                        >
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* 主内容区 */}
+              {/* Main content area */}
               <div className="min-h-0 flex-1">
                 {tab === "dag" && (
                   <DagCanvas
@@ -689,9 +1199,7 @@ export default function App() {
                   <TraceWaterfall
                     trace={trace}
                     cost={cost}
-                    onSelectNode={(nodeId) => {
-                      setSelectedNodeId(nodeId);
-                    }}
+                    onSelectNode={(nodeId) => setSelectedNodeId(nodeId)}
                   />
                 )}
                 {tab === "approvals" && (
@@ -709,69 +1217,262 @@ export default function App() {
                   />
                 )}
                 {tab === "output" && (
-                  <div className="h-full overflow-y-auto rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-                    {detail.workflow.final_output ? (
-                      <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-slate-100">
-                        {detail.workflow.final_output}
-                      </pre>
-                    ) : (
-                      <div className="flex h-full items-center justify-center text-sm text-slate-500">
-                        Workflow 尚未生成最终产出（当前状态：{currentStatus}）。
-                      </div>
-                    )}
+                  <div className="surface-card flex h-full flex-col overflow-hidden rounded-2xl">
+                    <div
+                      className="flex items-center justify-between border-b px-4 py-2.5"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      <span className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
+                        Workflow 最终产出
+                      </span>
+                      {detail.workflow.final_output && (
+                        <CopyButton
+                          text={detail.workflow.final_output}
+                          label="复制全文"
+                          toastMessage="已复制最终产出"
+                        />
+                      )}
+                    </div>
+                    <div className="flex-1 overflow-y-auto p-5">
+                      {detail.workflow.final_output ? (
+                        <pre
+                          className="mx-auto max-w-3xl whitespace-pre-wrap break-words font-sans text-sm leading-7"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          {detail.workflow.final_output}
+                        </pre>
+                      ) : (
+                        <div
+                          className="flex h-full items-center justify-center text-xs"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          尚未生成最终产出（当前状态：{currentStatus}）
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
             </>
           ) : (
-            <div className="flex h-full flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800 bg-slate-900/30 p-8 text-center">
-              <GitBranch className="mb-3 h-10 w-10 text-slate-700" />
-              <p className="text-sm font-medium text-slate-200">
-                选择一个工作流，或新建广告投放策划与合规任务
-              </p>
-              <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
-                内置 ad_studio 行业 Playbook（竞品实网检索 ∥ 预算测算 → 创意包 ⇄ 广告法确定性合规闭环 → HITL 审批投放）、L2 共享黑板 Diff 与 L3/L4 品牌长期记忆管理。
-              </p>
-              <div className="mt-4 flex items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setComposerOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-indigo-500"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  新建 Workflow
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab("memory")}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-600"
-                >
-                  <Database className="h-3.5 w-3.5" />
-                  管理品牌记忆与红线
-                </button>
+            /* Editorial Studio Welcome State */
+            <div className="flex h-full flex-col items-center justify-center overflow-y-auto p-4 sm:p-8">
+              <div className="animate-fade-up w-full max-w-3xl space-y-8">
+                <div className="space-y-3 text-center">
+                  <div className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-medium"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      borderColor: "var(--accent-border)",
+                      color: "var(--accent-text)",
+                    }}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    多 Agent 广告投放与合规工作台
+                  </div>
+                  <h2
+                    className="text-2xl font-bold tracking-tight sm:text-3xl"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    从调研、创意到合规签批，一条画布看清全局
+                  </h2>
+                  <p
+                    className="mx-auto max-w-xl text-sm leading-relaxed"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    内置 <span className="font-mono">ad_studio</span> 行业 SOP、L2 版本化黑板 Diff、
+                    L3/L4 品牌隔离记忆与引擎级 HITL 门禁。选择下方模板即可启动，或按{" "}
+                    <kbd
+                      className="rounded border px-1.5 py-0.5 font-mono text-[11px]"
+                      style={{ borderColor: "var(--border-default)", backgroundColor: "var(--bg-surface)" }}
+                    >
+                      ⌘K
+                    </kbd>{" "}
+                    唤起命令面板。
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openComposerWithPreset({
+                        domain: "ad_studio",
+                        playbookId: "ad_campaign_full",
+                        brandId: "brand_lumi",
+                        budgetCny: "50000",
+                        budgetUsd: "0.50",
+                      })
+                    }
+                    className="surface-card group flex flex-col rounded-2xl p-4 text-left transition-all hover:-translate-y-0.5 hover:border-[var(--accent-border)] hover:shadow-md"
+                  >
+                    <span
+                      className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl border"
+                      style={{
+                        backgroundColor: "var(--accent-soft)",
+                        borderColor: "var(--accent-border)",
+                        color: "var(--accent-text)",
+                      }}
+                    >
+                      <GitBranch className="h-4 w-4" />
+                    </span>
+                    <div className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
+                      露米双11 整合全案
+                    </div>
+                    <p className="mt-1 flex-1 text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                      5 节点闭环：竞品调研 ∥ 预算测算 → 创意 ⇄ 合规审校 → HITL 投放。
+                    </p>
+                    <span
+                      className="mt-3 inline-flex items-center gap-1 text-xs font-medium"
+                      style={{ color: "var(--accent-text)" }}
+                    >
+                      使用模板
+                      <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openComposerWithPreset({
+                        domain: "ad_studio",
+                        playbookId: "ad_creative_compliance_fast",
+                        brandId: "brand_lumi",
+                        budgetCny: "30000",
+                        budgetUsd: "0.25",
+                        goal: "为露米敏感肌修护精华快速产出小红书种草笔记与抖音短视频口播脚本，严格引用已登记功效报告并执行广告法与品牌红线审校。",
+                      })
+                    }
+                    className="surface-card group flex flex-col rounded-2xl p-4 text-left transition-all hover:-translate-y-0.5 hover:border-[var(--info-border)] hover:shadow-md"
+                  >
+                    <span
+                      className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl border"
+                      style={{
+                        backgroundColor: "var(--info-soft)",
+                        borderColor: "var(--info-border)",
+                        color: "var(--info-text)",
+                      }}
+                    >
+                      <Layers className="h-4 w-4" />
+                    </span>
+                    <div className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
+                      快速创意 + 合规闭环
+                    </div>
+                    <p className="mt-1 flex-1 text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                      轻量生成小红书与抖音文案，自动执行确定性广告法扫描与版本 Diff。
+                    </p>
+                    <span
+                      className="mt-3 inline-flex items-center gap-1 text-xs font-medium"
+                      style={{ color: "var(--info-text)" }}
+                    >
+                      快速发起
+                      <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={seedingDemo}
+                    onClick={() => void handleSeedDemo()}
+                    className="surface-card group flex flex-col rounded-2xl p-4 text-left transition-all hover:-translate-y-0.5 hover:border-[var(--warn-border)] hover:shadow-md disabled:opacity-60"
+                  >
+                    <span
+                      className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl border"
+                      style={{
+                        backgroundColor: "var(--warn-soft)",
+                        borderColor: "var(--warn-border)",
+                        color: "var(--warn-text)",
+                      }}
+                    >
+                      <Database className="h-4 w-4" />
+                    </span>
+                    <div className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
+                      {seedingDemo ? "正在初始化..." : "初始化露米演示档案"}
+                    </div>
+                    <p className="mt-1 flex-1 text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                      一键写入 L3 品牌调性、功效资质与禁用词红线，立即体验跨品牌隔离。
+                    </p>
+                    <span
+                      className="mt-3 inline-flex items-center gap-1 text-xs font-medium"
+                      style={{ color: "var(--warn-text)" }}
+                    >
+                      初始化并查看
+                      <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                    </span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-4 text-xs" style={{ color: "var(--text-muted)" }}>
+                  <button
+                    type="button"
+                    onClick={() => setTab("memory")}
+                    className="underline decoration-dotted underline-offset-4 hover:text-[var(--text-primary)]"
+                  >
+                    管理品牌记忆与红线规则 ({brands.length} 品牌)
+                  </button>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() => setTab("approvals")}
+                    className="underline decoration-dotted underline-offset-4 hover:text-[var(--text-primary)]"
+                  >
+                    查看 HITL 审批队列 ({approvals.length} 待审)
+                  </button>
+                </div>
               </div>
             </div>
           )}
         </main>
 
-        {/* 右栏：节点详情与步骤抽屉 */}
-        <div className="hidden w-96 shrink-0 border-l border-slate-800/90 bg-slate-950/60 p-3 xl:block">
-          <NodeInspector
-            spec={selectedSpec}
-            state={selectedNodeId ? liveNodeStates[selectedNodeId] ?? null : null}
-            nodeTasks={selectedNodeTasks}
-            traceSummary={selectedNodeId ? traceByNode[selectedNodeId] : undefined}
-            onClose={() => setSelectedNodeId(null)}
-            onTaskCancelled={() => {
-              if (activeWorkflowId) void refreshActiveWorkflow(activeWorkflowId);
-            }}
-          />
-        </div>
+        {/* Desktop docked NodeInspector — appears smoothly only when a node is selected */}
+        {selectedNodeId && tab !== "memory" && (
+          <div className="hidden w-[396px] shrink-0 p-3 pl-0 2xl:block">
+            <NodeInspector
+              spec={selectedSpec}
+              allSpecs={detail?.workflow.dag?.nodes ?? []}
+              state={liveNodeStates[selectedNodeId] ?? null}
+              nodeTasks={selectedNodeTasks}
+              traceSummary={traceByNode[selectedNodeId]}
+              onClose={() => setSelectedNodeId(null)}
+              onSelectNeighbor={(id) => setSelectedNodeId(id)}
+              onTaskCancelled={() => {
+                if (activeWorkflowId) void refreshActiveWorkflow(activeWorkflowId);
+              }}
+            />
+          </div>
+        )}
       </div>
+
+      {/* Tablet/Laptop/Mobile slide-over NodeInspector drawer (< 1536px) */}
+      {selectedNodeId && tab !== "memory" && (
+        <div
+          className="fixed inset-0 z-40 flex justify-end 2xl:hidden"
+          style={{ backgroundColor: "var(--bg-overlay)", backdropFilter: "blur(3px)" }}
+          onClick={() => setSelectedNodeId(null)}
+        >
+          <div
+            className="h-full w-full max-w-md p-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <NodeInspector
+              spec={selectedSpec}
+              allSpecs={detail?.workflow.dag?.nodes ?? []}
+              state={liveNodeStates[selectedNodeId] ?? null}
+              nodeTasks={selectedNodeTasks}
+              traceSummary={traceByNode[selectedNodeId]}
+              onClose={() => setSelectedNodeId(null)}
+              onSelectNeighbor={(id) => setSelectedNodeId(id)}
+              onTaskCancelled={() => {
+                if (activeWorkflowId) void refreshActiveWorkflow(activeWorkflowId);
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       <WorkflowComposer
         open={composerOpen}
         brands={brands}
+        initialPreset={composerPreset}
         onClose={() => setComposerOpen(false)}
         onCreated={(wfId) => {
           setActiveWorkflowId(wfId);
@@ -780,18 +1481,47 @@ export default function App() {
         }}
       />
 
-      {/* 可选 API Key 鉴权弹窗（仅在后端配置 API_AUTH_KEYS 时展示） */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        workflows={workflows}
+        dagNodes={(detail?.workflow.dag?.nodes ?? []).map((n) => ({
+          id: n.id,
+          description: n.description,
+        }))}
+        theme={theme}
+        approvalsCount={approvals.length}
+        onToggleTheme={toggleTheme}
+        onNewWorkflow={() => openComposerWithPreset(null)}
+        onSelectTab={(nextTab) => setTab(nextTab)}
+        onSelectWorkflow={(wfId) => {
+          setActiveWorkflowId(wfId);
+          if (tab === "memory") setTab("dag");
+        }}
+        onSelectNode={(nodeId) => setSelectedNodeId(nodeId)}
+        onSeedDemo={() => void handleSeedDemo()}
+      />
+
+      {/* Optional API Key modal (only when backend enables API_AUTH_KEYS) */}
       {authModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "var(--bg-overlay)", backdropFilter: "blur(6px)" }}
+        >
           <form
             onSubmit={handleSaveApiKey}
-            className="w-full max-w-md space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl"
+            className="animate-modal-in w-full max-w-md space-y-4 rounded-2xl border p-5"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-default)",
+              boxShadow: "var(--shadow-lg)",
+            }}
           >
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <KeyRound className="h-4 w-4 text-indigo-400" />
+            <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
+              <KeyRound className="h-4 w-4" style={{ color: "var(--accent-text)" }} />
               工作台 API Key 鉴权
             </div>
-            <p className="text-xs leading-relaxed text-slate-400">
+            <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
               服务端已启用租户鉴权（API_AUTH_KEYS）。请输入授权 Key（仅存于当前浏览器会话 sessionStorage）。
             </p>
             <input
@@ -799,21 +1529,21 @@ export default function App() {
               value={apiKeyDraft}
               onChange={(e) => setApiKeyDraft(e.target.value)}
               placeholder="输入 X-API-Key..."
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 focus:border-indigo-400 focus:outline-none"
+              className="input-field w-full rounded-xl px-3 py-2 font-mono text-sm"
             />
             <div className="flex justify-end gap-2">
               {authState?.authenticated && (
                 <button
                   type="button"
                   onClick={() => setAuthModalOpen(false)}
-                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                  className="btn-secondary rounded-xl px-3 py-1.5 text-xs"
                 >
                   关闭
                 </button>
               )}
               <button
                 type="submit"
-                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-500"
+                className="btn-primary rounded-xl px-4 py-1.5 text-xs font-semibold"
               >
                 确认并连接
               </button>

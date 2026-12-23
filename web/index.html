@@ -1,13 +1,37 @@
 <!doctype html>
-<html lang="zh-CN" class="dark">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Agent Platform — Multi-Agent Orchestration Workbench</title>
-    <script type="module" crossorigin src="/assets/index-DMoxcBph.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-Dgwijgn-.css">
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f7662'/%3E%3Cpath d='M10 9v8a5 5 0 0 0 5 5h3m0-13a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm-8 14a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm12-4a2 2 0 1 1 0 4 2 2 0 0 1 0-4z' fill='none' stroke='%23fcfaf6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+    <title>ad_studio · Agent Platform 工作台</title>
+    <meta
+      name="description"
+      content="多 Agent 编排引擎与 ad_studio 广告投放合规工作台：DAG 实时拓扑、L2 共享黑板 Diff、L3/L4 品牌记忆与引擎级合规门禁。"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("agent_platform_theme");
+          var theme = saved === "light" || saved === "dark" ? saved : "dark";
+          document.documentElement.setAttribute("data-theme", theme);
+        } catch (e) {}
+      })();
+    </script>
+    <script type="module" crossorigin src="/assets/index-C2VVCXSF.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-CCLf8zLU.css">
   </head>
-  <body class="bg-slate-950 text-slate-100 antialiased selection:bg-indigo-500/30 selection:text-indigo-200">
+  <body>
     <div id="root"></div>
   </body>
 </html>
