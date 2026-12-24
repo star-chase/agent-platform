@@ -212,8 +212,14 @@ def run_three_way_benchmark(
             cassette = CassetteStore(mode=CassetteMode.RECORD, scenario_id="three_way_arena")
         meter = _MeteringGatewayProxy(LLMGateway.from_settings(settings, cassette=cassette))
 
+    from app.tools import DEFAULT_TOOL_REGISTRY
+
+    if cassette is not None:
+        DEFAULT_TOOL_REGISTRY.set_cassette(cassette)
+
     rows: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory(prefix="three_way_") as tmpdir:
+    try:
+      with tempfile.TemporaryDirectory(prefix="three_way_") as tmpdir:
         db_path = str(Path(tmpdir) / "bench.db")
         mem_store = MemoryStore(db_path)
         mem_store.seed_all_demo_brands()
@@ -349,6 +355,9 @@ def run_three_way_benchmark(
                 "声弧 100%静音全频段消除噪音零延迟",
             ],
         )
+    finally:
+        if cassette is not None:
+            DEFAULT_TOOL_REGISTRY.set_cassette(None)
 
     if mode == "record" and cassette is not None and cassette_path is not None:
         cassette_path.parent.mkdir(parents=True, exist_ok=True)

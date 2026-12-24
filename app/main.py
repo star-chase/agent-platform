@@ -850,6 +850,7 @@ def run_arena_endpoint(payload: ArenaRunRequest, request: Request):
         settings.deepseek_api_key or settings.openai_api_key or settings.anthropic_api_key
     )
     client = None
+    cassette = None
     if payload.mode == "replay" and payload.cassette_path:
         cassette = CassetteStore.load(Path(payload.cassette_path), mode=CassetteMode.REPLAY)
         client = LLMGateway.from_settings(settings, cassette=cassette)
@@ -864,13 +865,21 @@ def run_arena_endpoint(payload: ArenaRunRequest, request: Request):
         budget_usd=payload.budget_usd,
         auto_promote_strategy=payload.auto_promote_strategy,
     )
-    return run_evolutionary_arena(
-        db_path=db_path,
-        goal=payload.goal.strip() or f"{payload.brand_id} 多渠道对抗进化广告策划",
-        brand_id=payload.brand_id,
-        config=cfg,
-        llm_client=client,
-    )
+    from app.tools import DEFAULT_TOOL_REGISTRY
+
+    if cassette is not None:
+        DEFAULT_TOOL_REGISTRY.set_cassette(cassette)
+    try:
+        return run_evolutionary_arena(
+            db_path=db_path,
+            goal=payload.goal.strip() or f"{payload.brand_id} 多渠道对抗进化广告策划",
+            brand_id=payload.brand_id,
+            config=cfg,
+            llm_client=client,
+        )
+    finally:
+        if cassette is not None:
+            DEFAULT_TOOL_REGISTRY.set_cassette(None)
 
 
 @app.get("/workflows/{workflow_id}/actor-graph")
