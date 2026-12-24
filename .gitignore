@@ -116,3 +116,7 @@ migrate_add_workflow.py
 #              它们全部离线运行（临时 SQLite + 假 LLM），不需要网络和数据库。
 #   Dockerfile / docker-compose.yml / .dockerignore —— 部署方式本身就是作品的一部分。
 #   .env.docker.example —— 容器部署的配置模板（只有占位符）。
+
+# 原始公开数据集下载缓存（仅提交抽样后的 jsonl）
+evals/datasets/raw/
+

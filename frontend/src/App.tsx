@@ -6,6 +6,7 @@ import {
   Database,
   FileText,
   GitBranch,
+  GitCompareArrows,
   KeyRound,
   Layers,
   Moon,
@@ -19,12 +20,15 @@ import {
   ShieldAlert,
   Sparkles,
   Sun,
+  Swords,
   Wifi,
   WifiOff,
   X,
 } from "lucide-react";
 import {
   checkHealth,
+  getActorGraph,
+  getArenaReport,
   getAuthMe,
   getStoredApiKey,
   getWorkflowArtifacts,
@@ -34,16 +38,20 @@ import {
   listBrands,
   listPendingApprovals,
   listWorkflows,
+  runArenaWorkflow,
   seedDemoBrandLumi,
   setStoredApiKey,
   subscribeWorkflowEvents,
 } from "./api/client";
+import { ActorTimelineCanvas } from "./components/ActorTimelineCanvas";
 import { ApprovalPanel } from "./components/ApprovalPanel";
+import { ArenaBracketPanel } from "./components/ArenaBracketPanel";
 import { ArtifactsPanel } from "./components/ArtifactsPanel";
 import { BrandMemoryPanel } from "./components/BrandMemoryPanel";
 import { CommandPalette } from "./components/CommandPalette";
 import { CopyButton } from "./components/CopyButton";
 import { DagCanvas } from "./components/DagCanvas";
+import { EvolutionDiffPanel } from "./components/EvolutionDiffPanel";
 import { NodeInspector } from "./components/NodeInspector";
 import { StatusBadge, formatMs, formatUsd } from "./components/StatusBadge";
 import { useToast } from "./components/Toast";
@@ -53,7 +61,9 @@ import {
   type ComposerInitialPreset,
 } from "./components/WorkflowComposer";
 import type {
+  ActorGraphSnapshot,
   ApprovalItem,
+  ArenaReport,
   ArtifactRecord,
   AuthMeResponse,
   BrandSummaryItem,
@@ -71,7 +81,7 @@ import type {
 } from "./types/api";
 import { useTheme } from "./utils/theme";
 
-type CenterTab = "dag" | "artifacts" | "trace" | "approvals" | "memory" | "output";
+type CenterTab = "dag" | "arena" | "evolution" | "artifacts" | "trace" | "approvals" | "memory" | "output";
 type StatusFilter = "all" | "RUNNING" | "COMPLETED" | "FAILED" | "WAITING_APPROVAL";
 
 function buildNodeStateMap(detail: WorkflowDetailResponse | null): Record<string, MergedNodeState> {
@@ -131,6 +141,11 @@ export default function App() {
   const [revisionEvents, setRevisionEvents] = useState<RevisionEventItem[]>([]);
   const [cost, setCost] = useState<WorkflowCostReport | null>(null);
   const [trace, setTrace] = useState<WorkflowTrace | null>(null);
+  const [actorGraph, setActorGraph] = useState<ActorGraphSnapshot | null>(null);
+  const [arenaReport, setArenaReport] = useState<ArenaReport | null>(null);
+  const [arenaRunning, setArenaRunning] = useState(false);
+  const [arenaBrand, setArenaBrand] = useState<string>("brand_lumi");
+  const [evoRefreshToken, setEvoRefreshToken] = useState(0);
   const [sseState, setSseState] = useState<SseConnectionState>("idle");
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [tab, setTab] = useState<CenterTab>("dag");
@@ -139,6 +154,35 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [seedingDemo, setSeedingDemo] = useState(false);
   const refreshTimerRef = useRef<number | null>(null);
+
+  const handleLaunchArena = useCallback(async (brandOverride?: string) => {
+    const targetBrand = brandOverride || arenaBrand || "brand_lumi";
+    const goalMap: Record<string, string> = {
+      brand_lumi: "露米敏感肌修护霜小红书+抖音换季对抗进化投放策划",
+      brand_vitalpeak: "维峰营养深海鱼油（功能性保健品）合规与抗差评进化投放策划",
+      brand_sonicarc: "声弧 SA-Pro 降噪耳机（3C）通勤耳压/断连差评对抗进化投放策划",
+    };
+    setArenaRunning(true);
+    try {
+      const report = await runArenaWorkflow({
+        goal: goalMap[targetBrand] || `${targetBrand} 对抗进化广告策划`,
+        brand_id: targetBrand,
+        channels: ["xiaohongshu", "douyin"],
+        generations: 3,
+        population_size: 4,
+        mode: "auto",
+      });
+      toast.push(`竞技场完成！冠军：${report.champion.node_id}（有效分 ${report.champion.effective_rating.toFixed(1)}）`, "success");
+      setEvoRefreshToken((t) => t + 1);
+      await refreshSidebar();
+      setActiveWorkflowId(report.workflow_id);
+      setTab("arena");
+    } catch (err) {
+      toast.push(err instanceof Error ? err.message : "启动竞技场失败", "error");
+    } finally {
+      setArenaRunning(false);
+    }
+  }, [arenaBrand, toast]);
 
   const refreshSidebar = useCallback(async () => {
     const [ok, auth] = await Promise.all([
@@ -171,12 +215,14 @@ export default function App() {
   const refreshActiveWorkflow = useCallback(async (wfId: string) => {
     setRefreshing(true);
     try {
-      const [wfDetail, wfArts, wfCost, wfTrace, pending] = await Promise.all([
+      const [wfDetail, wfArts, wfCost, wfTrace, pending, aGraph, aRep] = await Promise.all([
         getWorkflowDetail(wfId),
         getWorkflowArtifacts(wfId).catch(() => []),
         getWorkflowCost(wfId).catch(() => null),
         getWorkflowTrace(wfId).catch(() => null),
         listPendingApprovals().catch(() => []),
+        getActorGraph(wfId).catch(() => null),
+        getArenaReport(wfId).catch(() => ({ workflow_id: wfId, arena_report: null })),
       ]);
       setDetail(wfDetail);
       setArtifacts(wfArts);
@@ -185,6 +231,8 @@ export default function App() {
       setCost(wfCost);
       setTrace(wfTrace);
       setApprovals(pending);
+      setActorGraph(aGraph);
+      setArenaReport(aRep.arena_report);
     } finally {
       setRefreshing(false);
     }
@@ -204,6 +252,8 @@ export default function App() {
       setArtifacts([]);
       setCost(null);
       setTrace(null);
+      setActorGraph(null);
+      setArenaReport(null);
       setLiveNodeStates({});
       setLiveWorkflowStatus(null);
       setRevisionEvents([]);
@@ -843,6 +893,30 @@ export default function App() {
             </button>
           )}
 
+          <div className="hidden items-center gap-1 rounded-xl border px-1.5 py-0.5 md:flex" style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-surface)" }}>
+            <select
+              value={arenaBrand}
+              onChange={(e) => setArenaBrand(e.target.value)}
+              className="bg-transparent text-[11px] outline-none"
+              style={{ color: "var(--text-secondary)" }}
+              aria-label="选择竞技场品牌"
+            >
+              <option value="brand_lumi">露米护肤</option>
+              <option value="brand_vitalpeak">维峰保健品</option>
+              <option value="brand_sonicarc">声弧降噪耳机</option>
+            </select>
+            <button
+              type="button"
+              disabled={arenaRunning}
+              onClick={() => void handleLaunchArena()}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-opacity disabled:opacity-60"
+              style={{ backgroundColor: "var(--warn-soft)", color: "var(--warn-text)" }}
+            >
+              <Swords className="h-3.5 w-3.5" />
+              {arenaRunning ? "进化中…" : "启动竞技场"}
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => openComposerWithPreset(null)}
@@ -921,6 +995,24 @@ export default function App() {
                     void refreshSidebar();
                   }}
                 />
+              </div>
+            </div>
+          ) : tab === "evolution" ? (
+            <div className="flex h-full flex-col gap-3 overflow-hidden">
+              {detail && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTab(detail.workflow.execution_mode === "actor" ? "arena" : "dag")}
+                    className="btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    返回工作流 {detail.workflow.id.length > 14 ? `${detail.workflow.id.slice(0, 12)}…` : detail.workflow.id}
+                  </button>
+                </div>
+              )}
+              <div className="min-h-0 flex-1">
+                <EvolutionDiffPanel brandId={null} refreshToken={evoRefreshToken} />
               </div>
             </div>
           ) : tab === "approvals" && !detail ? (
@@ -1114,7 +1206,23 @@ export default function App() {
               >
                 {(
                   [
-                    { id: "dag", label: "DAG 拓扑", icon: GitBranch },
+                    {
+                      id: "dag",
+                      label: detail.workflow.execution_mode === "actor" ? "动态 Actor 图" : "DAG 拓扑",
+                      icon: GitBranch,
+                    },
+                    {
+                      id: "arena",
+                      label: "竞技场 PK",
+                      count: arenaReport?.generations.length,
+                      icon: Swords,
+                    },
+                    {
+                      id: "evolution",
+                      label: "双轨进化",
+                      count: arenaReport?.evolutions.verified_count,
+                      icon: GitCompareArrows,
+                    },
                     {
                       id: "artifacts",
                       label: "黑板产物 & 合规",
@@ -1177,16 +1285,22 @@ export default function App() {
 
               {/* Main content area */}
               <div className="min-h-0 flex-1">
-                {tab === "dag" && (
-                  <DagCanvas
-                    dag={detail.workflow.dag}
-                    nodeStates={liveNodeStates}
-                    traceByNode={traceByNode}
-                    criticalPath={trace?.critical_path ?? []}
-                    selectedNodeId={selectedNodeId}
-                    pendingApprovalNodes={pendingApprovalNodes}
-                    onSelectNode={setSelectedNodeId}
-                  />
+                {tab === "dag" &&
+                  (detail.workflow.execution_mode === "actor" || (actorGraph && actorGraph.nodes.length > 0) ? (
+                    <ActorTimelineCanvas snapshot={actorGraph} loading={refreshing} />
+                  ) : (
+                    <DagCanvas
+                      dag={detail.workflow.dag}
+                      nodeStates={liveNodeStates}
+                      traceByNode={traceByNode}
+                      criticalPath={trace?.critical_path ?? []}
+                      selectedNodeId={selectedNodeId}
+                      pendingApprovalNodes={pendingApprovalNodes}
+                      onSelectNode={setSelectedNodeId}
+                    />
+                  ))}
+                {tab === "arena" && (
+                  <ArenaBracketPanel report={arenaReport} loading={refreshing} />
                 )}
                 {tab === "artifacts" && (
                   <ArtifactsPanel

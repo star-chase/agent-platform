@@ -45,6 +45,7 @@ class SQLiteWorkflowStore:
         domain: str = "general",
         playbook_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        execution_mode: str = "dag",
     ) -> str:
         """创建一个 workflow，返回 workflow_id。
 
@@ -56,14 +57,17 @@ class SQLiteWorkflowStore:
             raise ValueError("goal 不能为空")
         if status not in WORKFLOW_STATUSES:
             raise ValueError(f"非法 workflow 状态：{status}")
+        if execution_mode not in ("dag", "actor"):
+            raise ValueError(f"非法 execution_mode：{execution_mode}")
         workflow_id = str(uuid.uuid4())
         conn = self._connect()
         try:
             conn.execute(
                 "INSERT INTO workflows "
                 "(id, goal, status, dag, budget_usd, planner_input_tokens, planner_output_tokens, "
-                "planner_duration_ms, planner_model, planner_provider, domain, playbook_id, metadata_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "planner_duration_ms, planner_model, planner_provider, domain, playbook_id, "
+                "metadata_json, execution_mode) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     workflow_id,
                     goal,
@@ -78,6 +82,7 @@ class SQLiteWorkflowStore:
                     domain or "general",
                     playbook_id,
                     json.dumps(metadata, ensure_ascii=False) if metadata is not None else None,
+                    execution_mode,
                 ),
             )
             conn.commit()
@@ -95,7 +100,8 @@ class SQLiteWorkflowStore:
                 "COALESCE(planner_output_tokens, 0) AS planner_output_tokens, "
                 "COALESCE(planner_duration_ms, 0) AS planner_duration_ms, "
                 "planner_model, planner_provider, "
-                "COALESCE(domain, 'general') AS domain, playbook_id, metadata_json "
+                "COALESCE(domain, 'general') AS domain, playbook_id, metadata_json, "
+                "COALESCE(execution_mode, 'dag') AS execution_mode "
                 "FROM workflows WHERE id = ?",
                 (workflow_id,),
             ).fetchone()
@@ -342,7 +348,8 @@ class SQLiteWorkflowStore:
         try:
             rows = conn.execute(
                 "SELECT id, goal, status, budget_usd, COALESCE(domain, 'general') AS domain, "
-                "playbook_id, metadata_json, created_at, updated_at "
+                "playbook_id, metadata_json, COALESCE(execution_mode, 'dag') AS execution_mode, "
+                "created_at, updated_at "
                 "FROM workflows ORDER BY created_at DESC LIMIT ?",
                 (fetch_limit,),
             ).fetchall()

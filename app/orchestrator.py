@@ -92,11 +92,27 @@ class WorkflowOrchestrator:
             self.recover_orphans()
         advance = []
         for workflow_id in self.store.list_workflow_ids_by_status("RUNNING"):
-            dag = self.dag_loader(workflow_id)
-            scheduler = WorkflowScheduler(
-                self.store, dag, self.enqueue,
-                poll_interval=0, request_approval=self.request_approval,
+            wf_record = (
+                self.store.get_workflow(workflow_id)
+                if hasattr(self.store, "get_workflow")
+                else None
             )
+            exec_mode = (wf_record or {}).get("execution_mode", "dag")
+            if exec_mode == "actor" and getattr(self.store, "db_path", None):
+                from app.actor import ActorGraphEngine, ActorGraphStore
+
+                scheduler = ActorGraphEngine(
+                    self.store,
+                    ActorGraphStore(self.store.db_path),
+                    self.enqueue,
+                    request_approval=self.request_approval,
+                )
+            else:
+                dag = self.dag_loader(workflow_id)
+                scheduler = WorkflowScheduler(
+                    self.store, dag, self.enqueue,
+                    poll_interval=0, request_approval=self.request_approval,
+                )
             status = scheduler.tick(workflow_id)
 
             # 节点级事件：本轮派发了谁就先告诉前端（否则用户要干等到节点跑完才有动静）。

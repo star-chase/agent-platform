@@ -575,6 +575,114 @@ def _ensure_schema_sqlite(conn: Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_episodic_memories_brand "
         "ON episodic_memories (brand_id, memory_type, status)"
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS actor_graph_nodes (
+            id TEXT PRIMARY KEY,
+            workflow_id TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            parent_node_id TEXT,
+            agent_type TEXT,
+            description TEXT NOT NULL,
+            depends_on_json TEXT DEFAULT '[]',
+            depth INTEGER DEFAULT 0,
+            generation INTEGER DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            protected INTEGER DEFAULT 0,
+            requires_approval INTEGER DEFAULT 0,
+            output_artifact_type TEXT,
+            budget_quota_usd REAL,
+            metadata_json TEXT,
+            created_by_actor TEXT,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now')),
+            UNIQUE (workflow_id, node_id),
+            FOREIGN KEY (workflow_id) REFERENCES workflows(id)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_actor_nodes_wf_status "
+        "ON actor_graph_nodes (workflow_id, status)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS actor_graph_edges (
+            id TEXT PRIMARY KEY,
+            workflow_id TEXT NOT NULL,
+            from_node_id TEXT NOT NULL,
+            to_node_id TEXT NOT NULL,
+            edge_type TEXT NOT NULL,
+            metadata_json TEXT,
+            created_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (workflow_id) REFERENCES workflows(id)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_actor_edges_wf "
+        "ON actor_graph_edges (workflow_id, from_node_id)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS actor_messages (
+            id TEXT PRIMARY KEY,
+            workflow_id TEXT NOT NULL,
+            from_node_id TEXT NOT NULL,
+            to_node_id TEXT NOT NULL,
+            msg_type TEXT NOT NULL DEFAULT 'mail',
+            payload_json TEXT NOT NULL,
+            read_at TEXT,
+            created_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (workflow_id) REFERENCES workflows(id)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_actor_messages_inbox "
+        "ON actor_messages (workflow_id, to_node_id, read_at)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS actor_events (
+            id TEXT PRIMARY KEY,
+            workflow_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            actor_node_id TEXT,
+            target_node_id TEXT,
+            payload_json TEXT NOT NULL,
+            created_at TEXT DEFAULT (datetime('now')),
+            FOREIGN KEY (workflow_id) REFERENCES workflows(id)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_actor_events_wf_seq "
+        "ON actor_events (workflow_id, seq)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS memory_evolutions (
+            id TEXT PRIMARY KEY,
+            brand_id TEXT,
+            track TEXT NOT NULL,
+            target_table TEXT NOT NULL,
+            target_id TEXT,
+            title TEXT NOT NULL,
+            diff_json TEXT NOT NULL,
+            backtest_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'CANDIDATE',
+            source_workflow_id TEXT,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memory_evolutions_brand "
+        "ON memory_evolutions (brand_id, status, track)"
+    )
 
     # 后加的列：SQLite 没有 ADD COLUMN IF NOT EXISTS，只能先查 PRAGMA 再决定加不加
     task_columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
@@ -622,6 +730,7 @@ def _ensure_schema_sqlite(conn: Connection) -> None:
         ("domain", "TEXT DEFAULT 'general'"),
         ("playbook_id", "TEXT"),
         ("metadata_json", "TEXT"),
+        ("execution_mode", "TEXT DEFAULT 'dag'"),
     ):
         if column not in workflow_columns:
             conn.execute(f"ALTER TABLE workflows ADD COLUMN {column} {ddl}")
@@ -798,6 +907,115 @@ _PG_TABLE_DDL: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "ON episodic_memories (brand_id, memory_type, status)",
         ),
     ),
+    (
+        "actor_graph_nodes",
+        f"""
+        CREATE TABLE IF NOT EXISTS actor_graph_nodes (
+            id TEXT PRIMARY KEY,
+            workflow_id TEXT NOT NULL REFERENCES workflows(id),
+            node_id TEXT NOT NULL,
+            parent_node_id TEXT,
+            agent_type TEXT,
+            description TEXT NOT NULL,
+            depends_on_json TEXT DEFAULT '[]',
+            depth INTEGER DEFAULT 0,
+            generation INTEGER DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            protected INTEGER DEFAULT 0,
+            requires_approval INTEGER DEFAULT 0,
+            output_artifact_type TEXT,
+            budget_quota_usd REAL,
+            metadata_json TEXT,
+            created_by_actor TEXT,
+            created_at TEXT DEFAULT {_PG_NOW_TEXT},
+            updated_at TEXT DEFAULT {_PG_NOW_TEXT},
+            UNIQUE (workflow_id, node_id)
+        )
+        """,
+        (
+            "CREATE INDEX IF NOT EXISTS idx_actor_nodes_wf_status "
+            "ON actor_graph_nodes (workflow_id, status)",
+        ),
+    ),
+    (
+        "actor_graph_edges",
+        f"""
+        CREATE TABLE IF NOT EXISTS actor_graph_edges (
+            id TEXT PRIMARY KEY,
+            workflow_id TEXT NOT NULL REFERENCES workflows(id),
+            from_node_id TEXT NOT NULL,
+            to_node_id TEXT NOT NULL,
+            edge_type TEXT NOT NULL,
+            metadata_json TEXT,
+            created_at TEXT DEFAULT {_PG_NOW_TEXT}
+        )
+        """,
+        (
+            "CREATE INDEX IF NOT EXISTS idx_actor_edges_wf "
+            "ON actor_graph_edges (workflow_id, from_node_id)",
+        ),
+    ),
+    (
+        "actor_messages",
+        f"""
+        CREATE TABLE IF NOT EXISTS actor_messages (
+            id TEXT PRIMARY KEY,
+            workflow_id TEXT NOT NULL REFERENCES workflows(id),
+            from_node_id TEXT NOT NULL,
+            to_node_id TEXT NOT NULL,
+            msg_type TEXT NOT NULL DEFAULT 'mail',
+            payload_json TEXT NOT NULL,
+            read_at TEXT,
+            created_at TEXT DEFAULT {_PG_NOW_TEXT}
+        )
+        """,
+        (
+            "CREATE INDEX IF NOT EXISTS idx_actor_messages_inbox "
+            "ON actor_messages (workflow_id, to_node_id, read_at)",
+        ),
+    ),
+    (
+        "actor_events",
+        f"""
+        CREATE TABLE IF NOT EXISTS actor_events (
+            id TEXT PRIMARY KEY,
+            workflow_id TEXT NOT NULL REFERENCES workflows(id),
+            seq INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            actor_node_id TEXT,
+            target_node_id TEXT,
+            payload_json TEXT NOT NULL,
+            created_at TEXT DEFAULT {_PG_NOW_TEXT}
+        )
+        """,
+        (
+            "CREATE INDEX IF NOT EXISTS idx_actor_events_wf_seq "
+            "ON actor_events (workflow_id, seq)",
+        ),
+    ),
+    (
+        "memory_evolutions",
+        f"""
+        CREATE TABLE IF NOT EXISTS memory_evolutions (
+            id TEXT PRIMARY KEY,
+            brand_id TEXT,
+            track TEXT NOT NULL,
+            target_table TEXT NOT NULL,
+            target_id TEXT,
+            title TEXT NOT NULL,
+            diff_json TEXT NOT NULL,
+            backtest_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'CANDIDATE',
+            source_workflow_id TEXT,
+            created_at TEXT DEFAULT {_PG_NOW_TEXT},
+            updated_at TEXT DEFAULT {_PG_NOW_TEXT}
+        )
+        """,
+        (
+            "CREATE INDEX IF NOT EXISTS idx_memory_evolutions_brand "
+            "ON memory_evolutions (brand_id, status, track)",
+        ),
+    ),
 )
 
 _PG_REQUIRED_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -836,6 +1054,7 @@ _PG_REQUIRED_COLUMNS: dict[str, tuple[tuple[str, str], ...]] = {
         ("domain", "TEXT DEFAULT 'general'"),
         ("playbook_id", "TEXT"),
         ("metadata_json", "TEXT"),
+        ("execution_mode", "TEXT DEFAULT 'dag'"),
     ),
 }
 

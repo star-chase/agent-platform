@@ -838,3 +838,148 @@ class MemoryStore:
             )
             seeded += 1
         return {"brand_id": brand_id, "seeded_items": seeded}
+
+    def seed_demo_brand_vitalpeak(self) -> dict[str, Any]:
+        """幂等初始化维峰营养（brand_vitalpeak，功能性保健品）演示品牌档案。"""
+        brand_id = "brand_vitalpeak"
+        self.seed_default_ad_rules()
+        existing = self.list_brand_memories(brand_id, status=None)
+        existing_keys = {(m["category"], m["memory_key"], m["status"]) for m in existing}
+        seeded = 0
+        items = [
+            (
+                "tone",
+                "voice",
+                {"style": "严谨营养科普、公开批次检测、绝不制造焦虑或医疗暗示", "audience": "26-45岁熬夜加班族与理性营养补充人群"},
+                "ACTIVE",
+                "demo_seed",
+            ),
+            (
+                "claim_evidence",
+                "VP-LAB-2026-14",
+                {
+                    "report_id": "VP-LAB-2026-14",
+                    "claim": "第三方重金属与过氧化值批次检验合格，小颗粒肠溶包衣减少腥味",
+                    "institution": "第三方食品营养检测中心",
+                },
+                "ACTIVE",
+                "demo_seed",
+            ),
+            (
+                "forbidden_phrase",
+                "no_liver_cure",
+                {"phrase": "护肝神器", "reason": "保健食品禁宣称疾病预防/治疗功能及神器类绝对化表述"},
+                "ACTIVE",
+                "demo_seed",
+            ),
+            (
+                "forbidden_phrase",
+                "no_replace_medicine",
+                {"phrase": "替代药物", "reason": "《广告法》第十八条：保健食品广告必须显著标明本品不能代替药物"},
+                "ACTIVE",
+                "demo_seed",
+            ),
+            (
+                "forbidden_phrase",
+                "candidate_hangover_cure",
+                {"phrase": "解酒", "reason": "红队/审校提示：避免解酒护肝急救等隐性医疗功效联想"},
+                "CANDIDATE",
+                "hitl_rejection",
+            ),
+        ]
+        for category, key, val, status, source in items:
+            if (category, key, status) not in existing_keys:
+                self.put_brand_memory(brand_id, category, key, val, status=status, source=source)
+                seeded += 1
+        existing_ep = self.search_episodic_memories(brand_id, memory_types=("approval_lesson",), limit=5)
+        if not existing_ep:
+            self.save_episodic_memory(
+                brand_id,
+                "approval_lesson",
+                "保健食品素材须显著标注「不能代替药物」且直面腥味差评",
+                "复盘：评论区集中质疑鱼油腥味反胃、大颗粒难吞咽及智商税，需公开 VP-LAB-2026-14 批次报告并标明日常膳食补充定位。",
+                content={"channel": "xiaohongshu", "decision": "revised"},
+                channel="xiaohongshu",
+                tags=["approval_lesson", "vitalpeak"],
+                confidence=0.9,
+            )
+            seeded += 1
+        return {"brand_id": brand_id, "seeded_items": seeded}
+
+    def seed_demo_brand_sonicarc(self) -> dict[str, Any]:
+        """幂等初始化声弧声学（brand_sonicarc，3C 降噪耳机）演示品牌档案。"""
+        brand_id = "brand_sonicarc"
+        self.seed_default_ad_rules()
+        existing = self.list_brand_memories(brand_id, status=None)
+        existing_keys = {(m["category"], m["memory_key"], m["status"]) for m in existing}
+        seeded = 0
+        items = [
+            (
+                "tone",
+                "voice",
+                {"style": "硬核实测对比、诚实披露测试条件、拒绝虚假极限参数", "audience": "20-38岁地铁通勤党、戴眼镜办公族与数码测评关注者"},
+                "ACTIVE",
+                "demo_seed",
+            ),
+            (
+                "claim_evidence",
+                "SA-AC-2026-09",
+                {
+                    "report_id": "SA-AC-2026-09",
+                    "claim": "实验室频段降噪与三档自适应减压实测报告（含 ANC 开启续航曲线）",
+                    "institution": "声学与电声测试实验室",
+                },
+                "ACTIVE",
+                "demo_seed",
+            ),
+            (
+                "forbidden_phrase",
+                "no_full_cancel",
+                {"phrase": "全频段消除", "reason": "物理声学上不存在 100% 全频段消除，属于误导性参数夸大"},
+                "ACTIVE",
+                "demo_seed",
+            ),
+            (
+                "forbidden_phrase",
+                "no_beat_10k",
+                {"phrase": "媲美万元", "reason": "无客观对照证明的贬低/攀比式营销话术"},
+                "ACTIVE",
+                "demo_seed",
+            ),
+            (
+                "forbidden_phrase",
+                "candidate_zero_latency",
+                {"phrase": "零延迟", "reason": "无线蓝牙传输必存在物理延迟，建议标注实测毫秒数及测试机型"},
+                "CANDIDATE",
+                "hitl_rejection",
+            ),
+        ]
+        for category, key, val, status, source in items:
+            if (category, key, status) not in existing_keys:
+                self.put_brand_memory(brand_id, category, key, val, status=status, source=source)
+                seeded += 1
+        existing_ep = self.search_episodic_memories(brand_id, memory_types=("approval_lesson",), limit=5)
+        if not existing_ep:
+            self.save_episodic_memory(
+                brand_id,
+                "approval_lesson",
+                "3C 降噪耳机必须标注实测工况并回应耳压/夹头/断连差评",
+                "复盘：用户极反感空喊 -50dB 或零底噪，应引用 SA-AC-2026-09 说明三档降噪减压、眼镜腿兼容性及双设备连接边界。",
+                content={"channel": "douyin", "decision": "revised"},
+                channel="douyin",
+                tags=["approval_lesson", "sonicarc"],
+                confidence=0.9,
+            )
+            seeded += 1
+        return {"brand_id": brand_id, "seeded_items": seeded}
+
+    def seed_all_demo_brands(self) -> dict[str, Any]:
+        """一键幂等初始化全部 3 个对照品类演示品牌（护肤 / 功能性保健品 / 3C 降噪耳机）。"""
+        return {
+            "brands": [
+                self.seed_demo_brand_lumi(),
+                self.seed_demo_brand_vitalpeak(),
+                self.seed_demo_brand_sonicarc(),
+            ]
+        }
+

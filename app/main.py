@@ -577,6 +577,16 @@ def seed_demo_brand_endpoint(request: Request):
     return store.seed_demo_brand_lumi()
 
 
+@app.post("/brands/demo-seed-all", status_code=201)
+def seed_all_demo_brands_endpoint(request: Request):
+    """幂等初始化全部 3 个对照品类演示品牌（护肤/功能性保健品/3C 降噪耳机）。"""
+    principal = get_request_principal(request)
+    for bid in ("brand_lumi", "brand_vitalpeak", "brand_sonicarc"):
+        enforce_brand_access(principal, bid)
+    store = MemoryStore(get_db_path())
+    return store.seed_all_demo_brands()
+
+
 @app.post("/materials/upload", status_code=201)
 def upload_material_endpoint(payload: MaterialUploadRequest, request: Request):
     """上传产品简报、品牌规范或广告素材文本（.md/.txt/.json/.csv），可直挂 L2 黑板或沉淀 L3 档案。"""
@@ -805,6 +815,145 @@ def check_compliance_endpoint(payload: ComplianceCheckRequest, request: Request)
         channels=payload.channels,
         db_path=get_db_path(),
     )
+
+
+class ArenaRunRequest(BaseModel):
+    goal: str
+    brand_id: str = "brand_lumi"
+    channels: list[str] = ["xiaohongshu", "douyin"]
+    generations: int = 3
+    population_size: int = 4
+    budget_usd: float | None = 0.50
+    mode: str = "auto"  # auto | deterministic_arena_sim | live | replay
+    cassette_path: str | None = None
+    auto_promote_strategy: bool = False
+
+
+@app.post("/arena/run", status_code=201)
+def run_arena_endpoint(payload: ArenaRunRequest, request: Request):
+    """启动一次动态 Actor 驱动的对抗进化广告竞技场（零 Key 自动切换为显式标记的离线仿真模式）。"""
+    enforce_brand_access(get_request_principal(request), payload.brand_id)
+    from app.arena import ArenaConfig, run_evolutionary_arena
+    from app.llm import CassetteMode, CassetteStore
+
+    db_path = get_db_path()
+    mem_store = MemoryStore(db_path)
+    if payload.brand_id == "brand_lumi":
+        mem_store.seed_demo_brand_lumi()
+    elif payload.brand_id == "brand_vitalpeak":
+        mem_store.seed_demo_brand_vitalpeak()
+    elif payload.brand_id == "brand_sonicarc":
+        mem_store.seed_demo_brand_sonicarc()
+
+    settings = get_settings()
+    has_live_key = bool(
+        settings.deepseek_api_key or settings.openai_api_key or settings.anthropic_api_key
+    )
+    client = None
+    if payload.mode == "replay" and payload.cassette_path:
+        cassette = CassetteStore.load(Path(payload.cassette_path), mode=CassetteMode.REPLAY)
+        client = LLMGateway.from_settings(settings, cassette=cassette)
+    elif payload.mode == "live" or (payload.mode == "auto" and has_live_key):
+        if has_live_key:
+            client = llm_client()
+
+    cfg = ArenaConfig(
+        generations=max(1, min(5, int(payload.generations))),
+        population_size=max(2, min(6, int(payload.population_size))),
+        channels=list(payload.channels or ["xiaohongshu", "douyin"]),
+        budget_usd=payload.budget_usd,
+        auto_promote_strategy=payload.auto_promote_strategy,
+    )
+    return run_evolutionary_arena(
+        db_path=db_path,
+        goal=payload.goal.strip() or f"{payload.brand_id} 多渠道对抗进化广告策划",
+        brand_id=payload.brand_id,
+        config=cfg,
+        llm_client=client,
+    )
+
+
+@app.get("/workflows/{workflow_id}/actor-graph")
+def get_workflow_actor_graph_endpoint(workflow_id: str, request: Request):
+    """获取动态 Actor 图节点、因果边、信箱消息与按 seq 排序的时间轴回放事件流。"""
+    db_path = get_db_path()
+    store = SQLiteWorkflowStore(db_path)
+    workflow = store.get_workflow(workflow_id)
+    if workflow is None:
+        raise HTTPException(status_code=404, detail="workflow 不存在")
+    enforce_brand_access(get_request_principal(request), _workflow_brand_id(workflow))
+    from app.actor import ActorGraphStore
+
+    return ActorGraphStore(db_path).get_graph_snapshot(workflow_id)
+
+
+@app.get("/workflows/{workflow_id}/arena")
+def get_workflow_arena_report_endpoint(workflow_id: str, request: Request):
+    """获取指定竞技场工作流的最新 arena_report L2 Artifact。"""
+    db_path = get_db_path()
+    store = SQLiteWorkflowStore(db_path)
+    workflow = store.get_workflow(workflow_id)
+    if workflow is None:
+        raise HTTPException(status_code=404, detail="workflow 不存在")
+    enforce_brand_access(get_request_principal(request), _workflow_brand_id(workflow))
+    arts = ArtifactStore(db_path).list_artifacts(workflow_id, latest_only=True)
+    for art in arts:
+        if art.get("artifact_type") == "arena_report":
+            return {"workflow_id": workflow_id, "arena_report": art["content"], "artifact_id": art["id"]}
+    return {"workflow_id": workflow_id, "arena_report": None}
+
+
+@app.get("/evolutions")
+def list_evolutions_endpoint(
+    request: Request,
+    brand_id: str | None = None,
+    track: str | None = None,
+    status: str | None = None,
+    limit: int = 50,
+):
+    """列出双轨自进化候选与已验证记录（含 Before/After Diff 与防退化回测门禁结果）。"""
+    principal = get_request_principal(request)
+    if brand_id:
+        enforce_brand_access(principal, brand_id)
+    from app.memory.evolution import list_evolutions
+
+    items = list_evolutions(
+        get_db_path(), brand_id=brand_id, track=track, status=status, limit=limit
+    )
+    if principal is not None and not principal.is_wildcard:
+        items = [it for it in items if principal.allows_brand(it.get("brand_id"))]
+    return {"evolutions": items}
+
+
+@app.post("/evolutions/{evolution_id}/promote")
+def promote_evolution_endpoint(evolution_id: str, request: Request):
+    """人工审核 Diff 与回测门禁后，将候选进化项晋升为 ACTIVE（同步晋升目标表）。"""
+    from app.memory.evolution import list_evolutions, promote_evolution
+
+    db_path = get_db_path()
+    all_items = list_evolutions(db_path, limit=200)
+    target = next((it for it in all_items if it["id"] == evolution_id), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="进化记录不存在")
+    enforce_brand_access(get_request_principal(request), target.get("brand_id"))
+    if target.get("status") == "REJECTED":
+        raise HTTPException(status_code=409, detail="未通过防退化回测门禁的候选禁止晋升 ACTIVE")
+    updated = promote_evolution(db_path, evolution_id)
+    return {"evolution": updated}
+
+
+@app.post("/evolutions/{evolution_id}/archive")
+def archive_evolution_endpoint(evolution_id: str, request: Request):
+    """一键回滚/归档单条进化记录（同步归档对应记忆或合规规则）。"""
+    from app.memory.evolution import archive_evolution, list_evolutions
+
+    db_path = get_db_path()
+    all_items = list_evolutions(db_path, limit=200)
+    target = next((it for it in all_items if it["id"] == evolution_id), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="进化记录不存在")
+    enforce_brand_access(get_request_principal(request), target.get("brand_id"))
+    return archive_evolution(db_path, evolution_id)
 
 
 @app.get("/workflows/{workflow_id}")

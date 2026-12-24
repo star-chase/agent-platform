@@ -466,4 +466,13 @@ def build_ad_studio_tool_specs() -> tuple[ToolSpec, ...]:
             source="domain:ad_studio",
             tags=("ad_studio", "publish", "external"),
         ),
+        *_extra_arena_and_actor_specs(),
     )
+
+
+def _extra_arena_and_actor_specs() -> list[ToolSpec]:
+    from app.actor.tools import build_actor_tool_specs
+    from app.domains.ad_studio.reviews import build_review_tool_spec
+
+    return [build_review_tool_spec(), *build_actor_tool_specs()]
+

@@ -5,8 +5,8 @@
 
 [![CI](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/star-chase/agent-platform/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.12%2B-3776ab)](requirements.txt)
-[![Tests](https://img.shields.io/badge/tests-372%20passed-2ea043)](tests)
-[![Evals](https://img.shields.io/badge/evals-36%20scenarios%20(24%2B12)-7c3aed)](evals)
+[![Tests](https://img.shields.io/badge/tests-381%20passed-2ea043)](tests)
+[![Evals](https://img.shields.io/badge/evals-39%20scenarios%20%2B%20Upworthy%20150%20pairs-7c3aed)](evals)
 
 ---
 
@@ -49,6 +49,46 @@
 | 跨品牌数据如何防止串号？错误记忆如何防止污染？ | L3/L4 严格 `brand_id` 隔离 + `CANDIDATE → ACTIVE` 人工写入门控 + API Key 租户隔离 |
 | 危险外部动作（如真实投放）如何防止模型绕过审批或调包预算？ | `ToolRuntime` 单调策略钩子（`DENY > REQUIRE_APPROVAL > ALLOW`）+ 参数指纹一次性放行 |
 | 任务中途崩了 / 烧钱失控怎么办？ | 全量落库 + Lease 心跳回收 + `resume()` 断点续跑 + **90% 预算闸门** |
+
+---
+
+## 1.5 新范式升级：动态 Actor 引擎与对抗进化广告竞技场
+
+> 起因：[evals/compare-report.md](evals/compare-report.md) 的诚实基准显示，**通用静态 DAG 多 Agent 全面输给 Single-Agent**（质量 0.46–0.50 vs 1.00，Token 6–20×，延迟 6–9.6×）。与其掩盖，不如正面打造真正需要**上下文隔离、并发探索、对抗博弈与硬权限门禁**的新范式：
+
+- **双轨动态 Actor / 图引擎（`app/actor/`）**：在保留旧静态 DAG [WorkflowScheduler](app/workflow_runner.py) 作为对照基准的同时，新增运行时动态图原语（`actor_spawn` / `actor_fork` / `actor_send` / `actor_read_inbox` / `actor_splice` / `actor_cancel`）与引擎级硬护栏（最大深度/节点数/并发/预算配额 + **受保护合规与 HITL 审批门禁不可删除、不可绕过、不可成环**）。所有拦截事件按单调 `seq` 写入 `actor_events` 供前端时间轴回放。
+- **对抗进化广告竞技场（`app/arena/`）**：
+  - **真实差评锚定红队**：通过 `ad_search_user_reviews` 抓取真实用户吐槽（无 Key 时显式标注 `offline_corpus`），定向向候选文案发 `objection` 质询；
+  - **隐名双向换位 PK 裁判**：禁用注水绝对分，匿名化后同时测 `(A, B)` 与 `(B, A)` 抵消位置偏差（结论反转计入 `INCONSISTENT_TIE`）；在 `ThreadPoolExecutor` 中并发生成 4 选手与 6 组 PK 对阵，DB 写入留在主线程杜绝锁争用；
+  - **看腻 / 同质化疲劳惩罚**：基于中英混合 Shingle Jaccard 相似度对重复套路与同代撞车扣分，淘汰末 2 位并杂交变异 + 引入野生探索者；
+  - **双轨自进化 + 防退化回测门禁（`app/memory/evolution.py`）**：轨道 A 提炼赢家策略卡/避坑反例，轨道 B 把红队新增隐性风险编译为合规规则候选（`CANDIDATE`）；须通过 ReDoS 安全校验与**历史合规语料零误杀回测**后才标为 `VERIFIED`，人工审核 Diff 后一键转正或回滚。
+
+### 实测数据（真实 `deepseek-flash` + 零成本 Cassette 回放）
+
+1. **Upworthy 真实 A/B 盲评裁判校准**（Cornell Research Archive, CC BY 4.0，40 对 `p < 0.01` 显著标题对，[完整报告](evals/upworthy-calibration-report.md) / [Cassette](evals/cassettes/upworthy_judge.json)）：
+   - 双向换位校准准确率：**60.00%**（vs 50.0% 随机基线，Wilson 95% CI `[44.60%, 73.65%]`）；
+   - 双向位置一致率：**70.00%**（28/40）；**抓获 12 / 40（30%）次单边位置偏差反转**，强制拦截为平局后一致子集准确率升至 **64.29%**。
+2. **三方同预算对照实验**（源品类 `brand_lumi` 护肤 + 留出集 `brand_vitalpeak` 功能性保健品 / `brand_sonicarc` 3C 降噪耳机，2 代 × 4 选手 + 实时 `deepseek_web_search` 抓差评，[完整报告](evals/compare-three-way-report.md) / [Cassette](evals/cassettes/three_way_arena.json)）：
+
+| 架构 | 合规通过率 | 真实差评回应率 | 综合质量分 | 角度多样性 | 平均 Token | 总成本 (3 场景) | 平均耗时 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Single-Agent | 100.0% | 33.3% | 0.500 | 0.000 | 4,383 | `$0.013717` | 38.0s |
+| 旧静态 DAG（含合规返修） | 100.0% | 88.9% | 0.867 | 0.000 | 5,187 | `$0.014040` | 29.0s |
+| **新动态 Actor Arena** | **100.0%** | **88.9%** | **0.933** | **0.902** | 63,225 | `$0.134648` | 88.1s |
+
+> 诚实披露：简单串行任务仍优先 Single-Agent；竞技场在多冲突广告场景下以约 `9.6×` 成本与 `3×` 延迟换取更高综合分（留出集两品类均达 `1.000`）与 `0.902` 角度多样性（跨品类规则回测门禁 `PASS`，零误杀）。无 Key `--mode replay` 回放 `upworthy_judge.json` 实现 4 位小数完全一致；`three_way_arena.json` Token/成本/多样性完全一致，唯独实时 `deepseek_web_search` 未录进磁带导致无 Key 回放退回 `offline_corpus`（Arena 综合分 `0.933 → 0.950` 轻微漂移）。
+
+```bash
+# 零成本一键复现（无需 API Key）
+python3 -m evals.upworthy_calibration --dataset evals/datasets/upworthy_ab_pairs.jsonl --mode replay --limit 40
+python3 -m evals.compare_three_way --mode replay --generations 2 --population 4
+
+# 或接上自己的 Key 重新拉取数据与录制 Cassette
+python3 -m evals.fetch_upworthy --download --limit 150
+DEEPSEEK_API_KEY=... DEEPSEEK_MODEL=deepseek-flash python3 -m evals.compare_three_way --mode record
+```
+
+- **工作台新视图**：打开 Web 工作台后，顶部支持切换 3 个高冲突品牌一键「启动竞技场」，并在 **动态 Actor 图（时间轴回放 + 护栏拦截日志）**、**竞技场 PK（代际晋级树 + 双向换位战报）**、**双轨进化（Before/After Diff + 回测门禁审批）** 三个视图中完整观察演进过程。
 
 ---
 

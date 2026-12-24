@@ -1,5 +1,7 @@
 import type {
+  ActorGraphSnapshot,
   ApprovalItem,
+  ArenaReport,
   ArtifactRecord,
   AuthMeResponse,
   BrandMemoryRecord,
@@ -9,6 +11,7 @@ import type {
   DomainSummary,
   EpisodicMemoryRecord,
   MaterialUploadResult,
+  MemoryEvolutionItem,
   PlaybookSummary,
   SseConnectionState,
   TaskDetailResponse,
@@ -394,3 +397,67 @@ export function subscribeWorkflowEvents({
     closeSource();
   };
 }
+
+// ---- 动态 Actor 图、对抗进化竞技场与双轨自进化 API ----
+
+export async function seedAllDemoBrands(): Promise<{
+  brands: { brand_id: string; seeded_items: number }[];
+}> {
+  return requestJson("/brands/demo-seed-all", { method: "POST" });
+}
+
+export async function runArenaWorkflow(payload: {
+  goal: string;
+  brand_id: string;
+  channels?: string[];
+  generations?: number;
+  population_size?: number;
+  budget_usd?: number | null;
+  mode?: "auto" | "deterministic_arena_sim" | "live" | "replay";
+}): Promise<ArenaReport> {
+  return requestJson<ArenaReport>("/arena/run", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getActorGraph(workflowId: string): Promise<ActorGraphSnapshot> {
+  return requestJson<ActorGraphSnapshot>(
+    `/workflows/${encodeURIComponent(workflowId)}/actor-graph`
+  );
+}
+
+export async function getArenaReport(
+  workflowId: string
+): Promise<{ workflow_id: string; arena_report: ArenaReport | null; artifact_id?: string }> {
+  return requestJson(`/workflows/${encodeURIComponent(workflowId)}/arena`);
+}
+
+export async function listEvolutions(params?: {
+  brand_id?: string;
+  track?: string;
+  status?: string;
+}): Promise<MemoryEvolutionItem[]> {
+  const qs = new URLSearchParams();
+  if (params?.brand_id) qs.set("brand_id", params.brand_id);
+  if (params?.track) qs.set("track", params.track);
+  if (params?.status) qs.set("status", params.status);
+  const query = qs.toString() ? `?${qs.toString()}` : "";
+  const data = await requestJson<{ evolutions: MemoryEvolutionItem[] }>(`/evolutions${query}`);
+  return data.evolutions;
+}
+
+export async function promoteEvolution(evolutionId: string): Promise<MemoryEvolutionItem> {
+  const data = await requestJson<{ evolution: MemoryEvolutionItem }>(
+    `/evolutions/${encodeURIComponent(evolutionId)}/promote`,
+    { method: "POST" }
+  );
+  return data.evolution;
+}
+
+export async function archiveEvolution(evolutionId: string): Promise<{ archived: boolean }> {
+  return requestJson(`/evolutions/${encodeURIComponent(evolutionId)}/archive`, {
+    method: "POST",
+  });
+}
+

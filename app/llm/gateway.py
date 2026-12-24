@@ -100,6 +100,7 @@ class LLMGateway:
         settings: Settings | None = None,
         *,
         http_client: httpx.Client | None = None,
+        cassette: CassetteStore | None = None,
     ) -> LLMGateway:
         cfg = settings or get_settings()
         return cls(
@@ -107,6 +108,7 @@ class LLMGateway:
             max_retries=cfg.llm_max_retries,
             retry_base_delay=cfg.llm_retry_base_delay,
             http_client=http_client,
+            cassette=cassette,
         )
 
     def resolve_route(

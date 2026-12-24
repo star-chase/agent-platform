@@ -157,7 +157,8 @@ class PersistentTaskRuntime:
         try:
             try:
                 row = conn.execute(
-                    "SELECT dag, COALESCE(domain, 'general') AS domain, metadata_json "
+                    "SELECT dag, COALESCE(domain, 'general') AS domain, metadata_json, "
+                    "COALESCE(execution_mode, 'dag') AS execution_mode "
                     "FROM workflows WHERE id = ?",
                     (workflow_id,),
                 ).fetchone()
@@ -178,6 +179,34 @@ class PersistentTaskRuntime:
         for node in dag.get("nodes", []):
             if node.get("id") == node_id:
                 return node, domain, metadata
+        if has_meta_cols and row["execution_mode"] == "actor":
+            conn2 = connect_db(self.db_path, row_factory=True)
+            try:
+                arow = conn2.execute(
+                    "SELECT node_id, agent_type, description, output_artifact_type, "
+                    "requires_approval, protected "
+                    "FROM actor_graph_nodes WHERE workflow_id = ? AND node_id = ?",
+                    (workflow_id, node_id),
+                ).fetchone()
+                if arow is not None:
+                    return (
+                        {
+                            "id": arow["node_id"],
+                            "agent_type": arow["agent_type"],
+                            "description": arow["description"],
+                            "output_artifact_type": arow["output_artifact_type"],
+                            "requires_approval": bool(arow["requires_approval"]),
+                            "protected": bool(arow["protected"]),
+                            "use_blackboard": True,
+                            "_execution_mode": "actor",
+                        },
+                        domain,
+                        metadata,
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                conn2.close()
         return None, domain, metadata
 
     def _resolve_node_config(self, task: dict[str, Any]) -> dict[str, Any] | None:
@@ -400,12 +429,26 @@ class PersistentTaskRuntime:
             # 调用方（Worker）已在入口通过 claim_task 原子抢占并置为 RUNNING，因此传 claimed=True。
             self._mark_task_started(task_id)
             hb_stop, hb_thread = self._start_heartbeat(task_id)
+            from app.actor.guardrails import ActorGuardrails
+            from app.actor.tools import scoped_actor_context
+
+            actor_rules = (
+                ActorGuardrails.from_dict(workflow_meta.get("actor_guardrails"))
+                if isinstance(workflow_meta.get("actor_guardrails"), dict)
+                else None
+            )
+            is_actor_node = bool(node_cfg and node_cfg.get("_execution_mode") == "actor")
             try:
                 with scoped_db_path(self.db_path):
-                    if self._has_steps(task_id):
-                        result = executor.resume(task_id, claimed=True)
-                    else:
-                        result = executor.run(task["question"], task_id=task_id, claimed=True)
+                    with scoped_actor_context(
+                        workflow_id=task.get("workflow_id") if is_actor_node else None,
+                        node_id=task.get("node_id") if is_actor_node else None,
+                        guardrails=actor_rules,
+                    ):
+                        if self._has_steps(task_id):
+                            result = executor.resume(task_id, claimed=True)
+                        else:
+                            result = executor.run(task["question"], task_id=task_id, claimed=True)
             finally:
                 hb_stop.set()
                 hb_thread.join(timeout=1.0)
